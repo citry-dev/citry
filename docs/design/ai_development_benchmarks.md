@@ -127,8 +127,7 @@ the same length (within 10% in words), and a short list of chosen doc links.
 The Citry tips come from the
 [Django starter](../../examples/starters/django/AGENTS.md).
 The maintainers write the Django tips for this round from the Django, HTMX and
-django-htmx docs, each tip citing its source, and the outside review checks
-them (see [Limits of the results](#limits-of-the-results)).
+django-htmx docs, each tip citing its source (see [Limits](#limits)).
 
 **Prompts.** A neutral common prompt opens every attempt. Each task prompt is
 word for word the same on both sides: it states the product requirements and
@@ -146,8 +145,7 @@ the `data-testid` names the checks use, never how to build them.
 | 6. Delete a task and confirm it with a one-time message | Django: the messages framework, when the delete leads to a new page |
 
 Two tasks are expected to favour Django, two Citry, and two neither. This is
-the balance the maintainers aimed for, not a measured one, and the outside
-review checks it. The hidden checks for each task must pass whichever
+the balance the maintainers aimed for, not a measured one. The hidden checks for each task must pass whichever
 reasonable flow an agent picks, such as a delete that redirects or one that
 updates the page in place. The requirement lists and hidden checks stay private until
 the results are published (see [Pre-registration](#pre-registration)).
@@ -387,25 +385,30 @@ can recompute the hashes and check that they match.
 
 **Pre-registration manifest SHA-256:** _not yet committed_
 
-### Limits of the results
+### Limits
 
-- **Preliminary until an outside Django review.** Citry's maintainers build
-  and run the first round, including the Django side, and a Citry maintainer
-  classifies the pilot failures. After the preliminary results, the maintainer
-  invites Django and Python developers to review the Django starter and its
-  instructions, the task choice and the sides each task is expected to
-  favour, the reference patches and the hidden checks, and to contribute.
-  Until that review, the results are labelled preliminary, and its notes are
-  published. If it finds a problem that could change the result, the affected
-  part is fixed on both sides and run again as a new, labelled round; the
-  preliminary result stays published.
+- **What the round does not measure.** It counts the bugs left in the final
+  code and the time and tokens spent. It does not measure how readable or
+  maintainable the code is, how fast the pages are, or how a person would do
+  with either stack.
+- **Who built the Django side.** Citry's maintainers build and run the round,
+  including the Django starter and its instructions, the reference patches and
+  the hidden checks, and a Citry maintainer classifies the pilot failures. A
+  Django side weaker than an experienced Django developer would write could
+  favour Citry. After the first results, Django and Python developers are
+  invited to check the setup and try to break the result: the Django starter
+  and its instructions, the choice of tasks and the side each is expected to
+  favour, the reference patches and the hidden checks. Their notes are
+  published. A problem that could change the result is fixed on both sides and
+  run again as a new round, published beside the first.
 - **Models know Django far better than Citry 1.x.** Their training data holds
-  far more Django code than Citry code. That works against the Citry side,
-  and the round cannot separate familiarity from framework design.
-- **One agent CLI and one model family.** Claude Code with Anthropic models.
-  Other agents may behave differently.
-- **A small task set.** Six tasks on one small app do not show how either
-  stack does on other apps or other kinds of work.
+  far more Django code than Citry code. That works against the Citry side, and
+  the round cannot separate familiarity from framework design.
+- **One agent CLI and one model family.** The round uses Claude Code with
+  Anthropic models. Other agents or stronger models could give a different
+  result.
+- **Six tasks on one small app.** A larger app, or other kinds of work such as
+  heavy state in the browser, could change the result.
 
 ## Longer-term design
 
