@@ -59,7 +59,7 @@
     "fields": {
       "username": "bob",
       "first_name": "Bob",
-      "last_name": "Chen",
+      "last_name": "Young",
       "email": "bob@example.com",
       "password": "!unusable",
       "is_active": true,

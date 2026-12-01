@@ -4,6 +4,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from django.conf import settings
+from django.contrib.auth.views import redirect_to_login
 from django.shortcuts import resolve_url
 from django_htmx.http import HttpResponseClientRedirect
 
@@ -16,7 +17,9 @@ class HtmxLoginRedirectMiddleware:
 
     Without this, a request made after the session expired follows the
     redirect inside htmx, and the login page lands in whatever element the
-    request targets (for example the hidden task dialog).
+    request targets (for example the hidden task dialog). After logging in,
+    the person returns to the page they were on, not to the htmx endpoint,
+    which may accept only POST.
     """
 
     def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
@@ -25,10 +28,12 @@ class HtmxLoginRedirectMiddleware:
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
         response = self.get_response(request)
+        htmx = getattr(request, "htmx", None)
         if (
-            getattr(request, "htmx", False)
+            htmx
             and response.status_code == 302
             and response["Location"].startswith(self.login_path)
         ):
-            return HttpResponseClientRedirect(response["Location"])
+            login = redirect_to_login(htmx.current_url_abs_path or "/")
+            return HttpResponseClientRedirect(login.url)
         return response

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from urllib.parse import quote
 
 import pytest
 from django.contrib.auth.models import User
@@ -230,11 +231,14 @@ def test_csrf_token_is_sent_with_htmx_requests(
 
 def test_expired_session_sends_htmx_to_login(client: Client, website: Project) -> None:
     # Without the middleware htmx would follow the redirect and put the login
-    # page inside the dialog.
-    url = reverse("tracker:task_create", args=[website.pk])
-    response = client.get(url, headers=HTMX)
+    # page inside the dialog. After login the person returns to the page they
+    # were on, not to the POST-only endpoint.
+    page = reverse("tracker:project_members", args=[website.pk])
+    url = reverse("tracker:member_add", args=[website.pk])
+    headers = {**HTMX, "HX-Current-URL": f"http://testserver{page}"}
+    response = client.post(url, headers=headers)
     assert response.status_code == 200
-    assert response["HX-Redirect"].startswith(reverse("login"))
+    assert response["HX-Redirect"] == f"{reverse('login')}?next={quote(page)}"
 
 
 @pytest.mark.parametrize("name", ["task_delete", "member_add", "member_remove"])

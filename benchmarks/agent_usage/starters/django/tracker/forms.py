@@ -42,7 +42,9 @@ class TrackerFormMixin(forms.BaseForm):
 
     def full_clean(self) -> None:
         super().full_clean()
-        first_error = next((name for name in self.errors if name in self.fields), None)
+        # Field order, not error order: model validators report their errors
+        # after the form's own field checks.
+        first_error = next((name for name in self.fields if name in self.errors), None)
         if first_error is not None:
             self.fields[first_error].widget.attrs["autofocus"] = True
 

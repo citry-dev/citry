@@ -15,9 +15,9 @@ leave. This directory holds that app.
 
 A Citry starter will join the Django one.
 
-Each starter directory is a complete Django project. An agent receives one
-of them as its workspace, with its `CLAUDE.md`. The grading scripts start a starter only
-through its `start.sh`.
+Each starter directory is a complete Django project. An agent receives one of
+them as its workspace, with its `CLAUDE.md`. The grading scripts start a
+starter only through its `start.sh`.
 
 ## Check a starter
 

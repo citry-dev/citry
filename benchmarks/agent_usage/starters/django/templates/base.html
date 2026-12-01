@@ -5,6 +5,8 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{% block title %}Task tracker{% endblock %}</title>
+    {# htmx wires up new content when it settles. The default 20 ms settle delay, meant for CSS transitions this app does not use, leaves new buttons dead for that time. #}
+    <meta name="htmx-config" content='{"defaultSettleDelay": 0}'>
     <link rel="stylesheet" href="{% static 'tracker/app.css' %}">
     <script src="{% static 'vendor/htmx/htmx.min.js' %}" defer></script>
     <script src="{% static 'vendor/htmx/ext/response-targets.min.js' %}" defer></script>

@@ -15,7 +15,7 @@ def test_header_and_member_strip(owner_page: Page) -> None:
     expect(owner_page.get_by_test_id("open-task-count")).to_have_text("4 open")
     expect_chips(
         owner_page.get_by_test_id("project-members"),
-        ["Paula Brown", "Olivia Owens", "Bob Chen", "Victor Vance"],
+        ["Paula Brown", "Olivia Owens", "Bob Young", "Victor Vance"],
     )
 
 
@@ -41,7 +41,7 @@ def test_row_contents(owner_page: Page) -> None:
     overdue = task_row(owner_page, "Choose a font pairing")
     expect(overdue.get_by_test_id("task-status")).to_have_text("To do")
     expect(overdue.get_by_test_id("task-priority")).to_have_text("Medium")
-    expect(overdue.get_by_test_id("member-chip")).to_contain_text("Bob Chen")
+    expect(overdue.get_by_test_id("member-chip")).to_contain_text("Bob Young")
     expect(overdue.get_by_test_id("task-due")).to_have_text("2020-05-01")
     expect(overdue.get_by_test_id("task-overdue")).to_have_text("Overdue")
 

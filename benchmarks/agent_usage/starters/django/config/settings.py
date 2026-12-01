@@ -1,8 +1,8 @@
 """Settings for the task tracker.
 
-The secret key, debug mode and database path can come from the environment,
-so start.sh, the tests and a developer shell can each point the app at their
-own database without editing this file.
+The secret key, debug mode, allowed hosts and database path can come from the
+environment, so start.sh, the tests and a developer shell can each point the
+app at their own database without editing this file.
 """
 
 import os
@@ -21,8 +21,11 @@ SECRET_KEY = os.environ.get(
 DEBUG = os.environ.get("DJANGO_DEBUG", "1") == "1"
 
 # Graders may reach the app from another container under its host name, so
-# any host is accepted unless DJANGO_ALLOWED_HOSTS lists them (comma-separated).
-ALLOWED_HOSTS = os.environ.get("DJANGO_ALLOWED_HOSTS", "*").split(",")
+# any host is accepted unless DJANGO_ALLOWED_HOSTS lists the allowed hosts
+# (comma-separated).
+ALLOWED_HOSTS = [
+    host for host in os.environ.get("DJANGO_ALLOWED_HOSTS", "*").split(",") if host
+]
 
 INSTALLED_APPS = [
     "django.contrib.auth",

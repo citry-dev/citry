@@ -78,9 +78,9 @@ are already installed; do not add packages or load scripts from a CDN.
   `hx-headers`. A plain `<form method="post">` still needs `{% csrf_token %}`.
 - htmx replaces the swapped elements, so Alpine state inside them (such as
   an open description) starts over after each swap.
-- htmx fires each event twice, as `htmx:afterSwap` and `htmx:after-swap`.
-  Alpine reads lowercase attribute names, so listen with `@htmx:after-swap`,
-  and give your own events kebab-case names.
+- htmx fires each camelCase event twice, as `htmx:afterSwap` and
+  `htmx:after-swap`. Alpine reads lowercase attribute names, so listen with
+  `@htmx:after-swap`, and give your own events kebab-case names.
 - A failed htmx request (an error status with no target, or no network)
   changes nothing on the page; `app.js` shows a message for it.
 - Check permissions in the view with `rules.require_owner()`, not only by
@@ -100,7 +100,7 @@ are already installed; do not add packages or load scripts from a CDN.
   - Out-of-band swaps: https://htmx.org/attributes/hx-swap-oob/
   - response-targets: https://htmx.org/extensions/response-targets/
 - Alpine 3: https://alpinejs.dev/start-here
-  - Plugins: https://alpinejs.dev/plugins/focus (and the pages beside it)
+  - Plugins: each has its own page, such as https://alpinejs.dev/plugins/focus
 - django-htmx: https://django-htmx.readthedocs.io/en/stable/
 - pytest-django: https://pytest-django.readthedocs.io/en/stable/
 - Playwright for Python: https://playwright.dev/python/docs/intro

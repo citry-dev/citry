@@ -25,7 +25,7 @@ def test_members_are_listed_owners_first(viewer_page: Page) -> None:
     open_page(viewer_page, f"/projects/{WEBSITE}/members/")
     rows = viewer_page.get_by_test_id("member-row")
     expect(rows.get_by_test_id("member-chip")).to_contain_text(
-        ["Paula Brown", "Olivia Owens", "Bob Chen", "Victor Vance"]
+        ["Paula Brown", "Olivia Owens", "Bob Young", "Victor Vance"]
     )
     expect(rows.get_by_test_id("role-badge")).to_have_text(
         ["Owner", "Owner", "Viewer", "Viewer"]

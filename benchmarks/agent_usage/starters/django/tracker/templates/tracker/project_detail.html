@@ -96,8 +96,8 @@
   {% endpartialdef %}
   {% if can_edit %}
     {% comment %}
-      A native modal dialog: the browser keeps focus inside it, makes the page
-      behind it inert, and closes it on Escape. The server opens and closes it
+      A native modal dialog: the browser makes the rest of the page inert, so
+      Tab and clicks reach only the dialog, and closes it on Escape. The server opens and closes it
       with events in HX-Trigger headers; Cancel closes it in the browser.
     {% endcomment %}
     <dialog class="dialog"

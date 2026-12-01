@@ -41,7 +41,8 @@ def test_owner_adds_a_task_in_the_dialog(page: Page, errors: list[str]) -> None:
     page.get_by_test_id("task-field-title").fill("ab")
     page.get_by_test_id("task-save").click()
     expect(page.get_by_test_id("task-error-title")).to_be_visible()
-    # The swap replaced the focused Save button; focus moves to the error.
+    # The swap replaced the focused Save button; focus moves to the first
+    # field with an error.
     expect(page.get_by_test_id("task-field-title")).to_be_focused()
     # A 422 with a target is an answer, not a failed request.
     expect(page.locator("#request-error")).to_be_hidden()

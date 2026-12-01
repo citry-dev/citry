@@ -3,6 +3,11 @@
 // message instead. While DEBUG is on, django-htmx shows Django's error page
 // for 400, 403, 404 and 500 before this runs.
 function showRequestError(message) {
+  // An open modal dialog makes the page behind it inert, which would hide
+  // the message, so close it first.
+  for (const dialog of document.querySelectorAll("dialog[open]")) {
+    dialog.close();
+  }
   const banner = document.getElementById("request-error");
   if (banner) {
     banner.textContent = message;

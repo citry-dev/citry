@@ -12,8 +12,8 @@ implementation is free to meet it in whatever way its stack prefers.
 ## Data
 
 Every build uses the same database tables, migrations and fixture data, and
-the same domain rules and their tests. The files that hold them are listed in [`shared-files.txt`](shared-files.txt) and
-are identical in every starter.
+the same domain rules and their tests. The files that hold them are listed in
+[`shared-files.txt`](shared-files.txt) and are identical in every starter.
 
 - **Project:** a name (unique, up to 80 characters) and an optional
   description.
@@ -38,10 +38,9 @@ Two people can log in:
 | `owner` | `owner-password` | Olivia Owens |
 | `viewer` | `viewer-password` | Victor Vance |
 
-Four more people, Paula Brown (`brown`), Bob Chen (`bob`), Carmen Diaz
-(`carmen`) and Dan Evans (`dan`), appear as
-members and assignees but cannot log in. Dan Evans belongs to no project, so
-an owner can add him.
+Four more people, Paula Brown (`brown`), Bob Young (`bob`), Carmen Diaz
+(`carmen`) and Dan Evans (`dan`), appear as members and assignees but cannot
+log in. Dan Evans belongs to no project, so an owner can add him.
 
 | Project | Members (role) | Open tasks |
 | --- | --- | --- |
@@ -52,8 +51,8 @@ an owner can add him.
 | Research notes | Olivia (owner), Victor (viewer) | 0 (no tasks) |
 
 Olivia owns three projects but only views "Hiring plan". Neither person who
-can log in belongs to "Budget 2027". The exact tasks are in each
-starter's `fixtures/base.json`; due dates are either in 2020 (always past) or in 2099
+can log in belongs to "Budget 2027". The exact tasks are in each starter's
+`fixtures/base.json`; due dates are either in 2020 (always past) or in 2099
 (always future), so "overdue" does not depend on the day the tests run.
 
 ## Rules
@@ -66,16 +65,16 @@ These hold on every page and for every request, not only in the interface.
    members page or any other address for a project they do not belong to
    answers 404, so they cannot tell whether it exists.
 3. Only an owner of a project can create, edit or delete its tasks, or add or
-   remove its members. A viewer sees the same pages without the controls,
-   and the server refuses a viewer's change even when the request is made by
-   hand: it answers with a 4xx status (403 for the role check) and changes
-   nothing. A viewer's change is refused whether or not the task or member
-   it names exists.
+   remove its members. A viewer sees the same pages without the controls, and
+   the server refuses a viewer's change even when the request is made by hand:
+   it answers 403 and changes nothing. A viewer's change is refused whether or
+   not the task or member it names exists.
 4. A task's title is required and is 3 to 120 characters after leading and
    trailing whitespace is removed.
 5. A task's assignee must be a member of the task's project.
-6. A due date cannot be set to a day before today (UTC). A task whose stored due date
-   is already past can still be saved while that date stays unchanged.
+6. A due date cannot be set to a day before today (UTC). A task whose stored
+   due date is already past can still be saved while that date stays
+   unchanged.
 7. A project always keeps at least one owner. Removing the last owner fails
    with the message "A project must keep at least one owner."
 8. When a member is removed, their tasks in that project become unassigned.
@@ -173,8 +172,8 @@ with the browser's own confirm dialog (`window.confirm`).
 Tests find elements only through these `data-testid` values, visible text,
 URLs and HTTP responses. Each build must put these ids on the elements
 described. An id marked "many" can appear more than once on a page. An id
-described as "inside a card" or "inside a row" appears once in each card or
-row.
+described as "inside a card" or "inside a row" appears at most once in each
+card or row, and only in those the description names.
 
 | `data-testid` | Element | Where |
 | --- | --- | --- |
@@ -224,19 +223,22 @@ person's full name, with "Unassigned" for no assignee.
 
 ## How tests wait
 
-Every browser test, against any build, waits the same way: open the page,
-wait until the network has been idle for 500 ms, then make assertions that
-retry until they pass or time out (5 seconds by default). A build must not
-need any other waiting rule, so a page must not keep a connection open
-(polling or streaming) that stops the network from going idle. A confirmation dialog from the browser is
-accepted. An uncaught script error in the page fails the test.
+Every browser test, against any build, waits the same way: open the page, wait
+until the network has been idle for 500 ms, then make assertions that retry
+until they pass or time out (5 seconds by default). A build must not need any
+other waiting rule, so a page must not keep a connection open (polling or
+streaming) that stops the network from going idle, and an element must work as
+soon as it is visible: a test may click a button the moment it appears. A
+confirmation dialog from the browser is accepted. An uncaught script error in
+the page fails the test.
 
 ## Appendix: growth steps
 
 These are not built. If a trial run shows the benchmark tasks are too easy
-even for the least capable model the benchmark tests, the same steps are
-added to every starter before the runs that count, so the app has more pages, more callers of the shared
-pieces and more rules. Each step keeps every earlier test id and rule.
+even for the least capable model the benchmark tests, the same steps are added
+to every starter before the runs that count, so the app has more pages, more
+callers of the shared pieces and more rules. Each step keeps every earlier
+test id and rule.
 
 1. **"My tasks" page** (`/my-tasks/`): the logged-in person's open tasks
    across all their projects, grouped by project, each row with the project

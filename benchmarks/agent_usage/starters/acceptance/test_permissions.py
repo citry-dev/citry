@@ -5,6 +5,9 @@ browser make a real change, stops that request before it leaves the browser,
 and sends the same request again, first as the viewer and then as the owner.
 The owner's copy must work; that shows the copied request was a valid one,
 so the viewer's refusal comes from the role check.
+
+The test renames the fixture task "Add dark mode", so a second run needs a
+freshly started app.
 """
 
 from __future__ import annotations
@@ -13,22 +16,28 @@ import re
 from collections.abc import Callable
 
 from helpers import MOBILE, open_page, task_row
-from playwright.sync_api import Browser, Page, Request, Route, expect
+from playwright.sync_api import APIResponse, Browser, Page, Request, Route, expect
 
 PROJECT = f"/projects/{MOBILE}/"
-# Headers the browser sets itself; the replay lets each context add its own.
+# Headers Playwright's request client sets for each request it sends.
 SKIPPED_HEADERS = {"cookie", "content-length", "host", "connection"}
 
 
-def _replay(page: Page, request: Request) -> int:
+def _replay(page: Page, request: Request) -> APIResponse:
     """Send `request` again from `page`'s session, with that session's CSRF token.
 
     Both starters are Django projects, so the token travels in the
-    X-CSRFToken header or the csrfmiddlewaretoken form field, and the
-    csrftoken cookie's value is a valid token for that session.
+    X-CSRFToken header or in a csrfmiddlewaretoken field of a URL-encoded
+    body, and the csrftoken cookie's value is a valid token for that session.
+    A multipart body is not rewritten, so the test refuses one.
     """
+    content_type = request.all_headers().get("content-type", "")
+    assert not content_type.startswith("multipart/"), (
+        "the replay cannot put a new CSRF token into a multipart body"
+    )
     cookies = {c["name"]: c["value"] for c in page.context.cookies()}
     token = cookies.get("csrftoken", "")
+    assert token, "this session has no csrftoken cookie to send"
     headers = {
         name: (token if name.lower() == "x-csrftoken" else value)
         for name, value in request.all_headers().items()
@@ -36,10 +45,9 @@ def _replay(page: Page, request: Request) -> int:
     }
     body = request.post_data_buffer or b""
     body = re.sub(rb"(csrfmiddlewaretoken=)[^&]*", rb"\g<1>" + token.encode(), body)
-    response = page.request.fetch(
+    return page.request.fetch(
         request.url, method=request.method, headers=headers, data=body
     )
-    return response.status
 
 
 def _capture_save(page: Page, new_title: str) -> Request:
@@ -78,8 +86,11 @@ def test_viewer_cannot_replay_an_owner_change(
         new_title = "Add dark mode and a light theme"
         request = _capture_save(owner_page, new_title)
 
-        status = _replay(viewer_page, request)
-        assert 400 <= status < 500, f"viewer's replay answered {status}"
+        refused = _replay(viewer_page, request)
+        assert refused.status == 403, f"viewer's replay answered {refused.status}"
+        # Django also answers 403 when the CSRF token is wrong; that would
+        # mean the replay never reached the role check.
+        assert "CSRF verification failed" not in refused.text()
         open_page(owner_page, PROJECT)
         expect(owner_page.get_by_test_id("project-title")).to_have_text("Mobile app")
         expect(task_row(owner_page, "Add dark mode")).to_have_count(1)
@@ -87,8 +98,8 @@ def test_viewer_cannot_replay_an_owner_change(
 
         # The same replay as the owner must work, or the viewer's refusal
         # above could come from a broken copy rather than the role check.
-        status = _replay(owner_page, request)
-        assert status < 400, f"owner's replay answered {status}; check is void"
+        accepted = _replay(owner_page, request)
+        assert accepted.ok, f"owner's replay answered {accepted.status}"
         open_page(owner_page, PROJECT)
         expect(task_row(owner_page, new_title)).to_have_count(1)
     finally:

@@ -21,8 +21,9 @@ def test_owner_sees_their_projects_with_counts_roles_and_members(
 
     website = cards.filter(has_text="Website relaunch")
     expect(website.get_by_test_id("project-open-count")).to_have_text("4 open")
-    # Owners first, then by username (not by name): brown, owner, bob, viewer.
-    expect_chips(website, ["Paula Brown", "Olivia Owens", "Bob Chen", "Victor Vance"])
+    # Owners first, then by username: brown, owner, bob, viewer. Sorting by
+    # first name or by last name gives a different order.
+    expect_chips(website, ["Paula Brown", "Olivia Owens", "Bob Young", "Victor Vance"])
     research = cards.filter(has_text="Research notes")
     expect(research.get_by_test_id("project-open-count")).to_have_text("0 open")
 
