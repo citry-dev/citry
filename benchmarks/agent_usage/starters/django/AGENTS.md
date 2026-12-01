@@ -11,7 +11,7 @@ Run every command from this directory. The packages in `requirements.lock`
 are already installed, including django-filter, which the app does not use
 yet. Do not add packages or load scripts from a CDN.
 
-- Run (the only way the app is started for grading): `./start.sh` serves
+- Run (the app is always started this way): `./start.sh` serves
   http://127.0.0.1:8000 with a fresh database loaded from `fixtures/base.json`
   (set `PORT` to change the port). Log in as `owner` / `owner-password` or
   `viewer` / `viewer-password`.
@@ -82,22 +82,27 @@ Each tip ends with its source.
   (`HX-Trigger-After-Settle` with `after="settle"`). htmx fires the event
   on the requesting element; Alpine listens with `@event-name.window`.
   (https://django-htmx.readthedocs.io/en/stable/http.html,
-  https://htmx.org/headers/hx-trigger/)
+  https://htmx.org/headers/hx-trigger/,
+  https://alpinejs.dev/directives/on#window)
 - `base.html` sends the CSRF token with every htmx request through
   `hx-headers`; a plain `<form method="post">` still needs
-  `{% csrf_token %}`. (https://django-htmx.readthedocs.io/en/stable/tips.html)
-- htmx replaces swapped elements, so Alpine state inside them (such as an
-  open description) starts over after each swap.
+  `{% csrf_token %}`.
+  (https://django-htmx.readthedocs.io/en/stable/tips.html#make-htmx-pass-djangos-csrf-token,
+  https://docs.djangoproject.com/en/6.1/howto/csrf/)
+- htmx puts new elements in place of the old ones, so Alpine state inside
+  them (such as an open description) starts over after each swap.
   (https://htmx.org/docs/#swapping)
-- htmx fires each camelCase event also in kebab-case. Alpine reads
-  lowercase attribute names, so listen with `@htmx:after-swap`, and give
-  your own events kebab-case names. (https://htmx.org/docs/#events)
+- htmx fires each event under two names, such as `htmx:afterSwap` and
+  `htmx:after-swap`. Alpine reads lowercase attribute names, so listen with
+  `@htmx:after-swap`, and give your own events kebab-case names.
+  (https://htmx.org/docs/#event_naming)
 - Check permissions in the view with `rules.require_owner()`, not only by
   hiding a button: viewers can send requests by hand.
-  (https://docs.djangoproject.com/en/6.1/topics/auth/default/#limiting-access-to-logged-in-users)
+  (https://docs.djangoproject.com/en/6.1/topics/auth/default/#limiting-access-to-logged-in-users-that-pass-a-test)
 - A template that uses a tag or filter from `tracker_ui` needs
-  `{% load tracker_ui %}`.
-  (https://docs.djangoproject.com/en/6.1/howto/custom-template-tags/)
+  `{% load tracker_ui %}`; `tests/test_templates.py` loads every template,
+  so `python -m pytest` catches a missing load.
+  (https://docs.djangoproject.com/en/6.1/howto/custom-template-tags/#code-layout)
 - pytest runs with `--fail-on-template-vars`: a template that prints a
   variable the view did not pass fails the test.
   (https://pytest-django.readthedocs.io/en/stable/usage.html#fail-on-template-vars-fail-for-invalid-variables-in-templates)
@@ -108,12 +113,12 @@ Each tip ends with its source.
   - Template partials: https://docs.djangoproject.com/en/6.1/ref/templates/language/#template-partials
   - Inclusion tags: https://docs.djangoproject.com/en/6.1/howto/custom-template-tags/#inclusion-tags
   - ModelForm: https://docs.djangoproject.com/en/6.1/topics/forms/modelforms/
-- htmx 2: https://htmx.org/docs/ and https://htmx.org/reference/
+- htmx 2.0.11: https://htmx.org/docs/ and https://htmx.org/reference/
   - Out-of-band swaps: https://htmx.org/attributes/hx-swap-oob/
   - response-targets: https://htmx.org/extensions/response-targets/
-- Alpine 3: https://alpinejs.dev/start-here
+- Alpine 3.17.5: https://alpinejs.dev/start-here
   - Plugins: each has its own page, such as https://alpinejs.dev/plugins/focus
-- django-htmx: https://django-htmx.readthedocs.io/en/stable/
-- django-filter: https://django-filter.readthedocs.io/en/stable/
-- pytest-django: https://pytest-django.readthedocs.io/en/stable/
-- Playwright for Python: https://playwright.dev/python/docs/intro
+- django-htmx 1.29.0: https://django-htmx.readthedocs.io/en/stable/
+- django-filter 26.2: https://django-filter.readthedocs.io/en/stable/
+- pytest-django 4.14.0: https://pytest-django.readthedocs.io/en/stable/
+- Playwright for Python 1.65.2: https://playwright.dev/python/docs/intro

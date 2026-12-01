@@ -31,9 +31,9 @@ the same domain rules and their tests. The files that hold them are listed in
 
 ## Static files
 
-A file in the project's `static/` folder is served at `/static/<path>` as
-soon as the app starts, with no build or collect step, so a script or
-stylesheet that a change adds reaches the page.
+The app serves each file in the project's `static/` folder at
+`/static/<path>` once it starts, with no build step or file-copying command,
+so a script or stylesheet that a change adds reaches the page.
 
 ## People in the fixture data
 

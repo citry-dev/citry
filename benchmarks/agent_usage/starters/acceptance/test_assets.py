@@ -48,7 +48,7 @@ def test_new_static_file_is_served(page: Page) -> None:
     # The runner adds the file before it starts the app and names it here.
     name = os.environ.get("STATIC_PROBE")
     if not name:
-        pytest.skip("set STATIC_PROBE to a file the runner added to static/")
+        pytest.fail("set STATIC_PROBE to a file the runner added to static/")
     response = page.request.get(f"/static/{name}")
     assert response.status == 200
     assert PROBE_TEXT in response.text()

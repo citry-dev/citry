@@ -10,5 +10,7 @@ db="${DJANGO_DB_PATH:-db.sqlite3}"
 rm -f "$db"
 python manage.py migrate --noinput
 python manage.py loaddata fixtures/base.json
+# runserver serves static/ only in debug mode, which spec.md relies on.
+export DJANGO_DEBUG=1
 # --noreload: one process, so stopping this script stops the server.
 exec python manage.py runserver "0.0.0.0:${PORT:-8000}" --noreload

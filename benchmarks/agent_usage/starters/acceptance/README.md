@@ -5,18 +5,18 @@ Browser tests that every starter must pass. They drive a running app at
 `data-testid` values, visible text and HTTP responses. Nothing here depends
 on how a starter draws its pages or talks to its server.
 
+Run it against a copy of the starter (see [`../README.md`](../README.md)).
+Before starting the app, write a file into the copy's `static/` folder whose
+text contains `acceptance static probe`, and name it in `STATIC_PROBE`. The
+suite checks that the app serves it at `/static/<name>`, as it must serve
+any file an agent adds; without `STATIC_PROBE` that test fails.
+
 ```sh
 pip install -r requirements.txt
 playwright install chromium
 STATIC_PROBE=acceptance-probe.txt BASE_URL=http://127.0.0.1:8000 \
   python -m pytest
 ```
-
-Before starting the app, write a file into the starter's `static/` folder
-whose text contains `acceptance static probe`, and name it in
-`STATIC_PROBE`. The suite checks that the app serves it at
-`/static/<name>`, as it must serve any file an agent adds. Without
-`STATIC_PROBE` that one test is skipped.
 
 Start the app with its `start.sh` right before each run. The tests change
 "Mobile app" and "Research notes", and they expect the fixture data as it is

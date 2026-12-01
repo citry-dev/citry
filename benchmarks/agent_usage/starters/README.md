@@ -35,11 +35,17 @@ static file added before the app starts (see
 [`acceptance/README.md`](acceptance/README.md)):
 
 ```sh
+acceptance="$(cd ../acceptance && pwd)"
+rm -rf /tmp/starter-copy
 cp -R . /tmp/starter-copy && cd /tmp/starter-copy
 echo "acceptance static probe" > static/acceptance-probe.txt
 PORT=8000 ./start.sh &
+until curl -sf http://127.0.0.1:8000/login/ >/dev/null; do
+  sleep 1
+done
 STATIC_PROBE=acceptance-probe.txt BASE_URL=http://127.0.0.1:8000 \
-  python -m pytest <path to>/starters/acceptance
+  python -m pytest "$acceptance"
+kill %1
 ```
 
 Start the app again before each acceptance run: the suite adds and removes
