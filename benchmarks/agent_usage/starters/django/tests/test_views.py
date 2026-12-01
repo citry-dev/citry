@@ -32,18 +32,23 @@ def _task(project: Project, title: str) -> Task:
     return project.tasks.get(title=title)
 
 
-def _write_urls(project: Project) -> list[str]:
-    """Every URL that changes data, for one project."""
+def _first_ids(project: Project) -> tuple[int, int]:
+    """The ids of the project's first task and first membership."""
     task = project.tasks.first()
     membership = project.memberships.first()
     assert task is not None
     assert membership is not None
+    return task.pk, membership.pk
+
+
+def _write_urls(project: Project, task_id: int, membership_id: int) -> list[str]:
+    """Every URL that changes data, for one project, naming these ids."""
     return [
         reverse("tracker:task_create", args=[project.pk]),
-        reverse("tracker:task_edit", args=[project.pk, task.pk]),
-        reverse("tracker:task_delete", args=[project.pk, task.pk]),
+        reverse("tracker:task_edit", args=[project.pk, task_id]),
+        reverse("tracker:task_delete", args=[project.pk, task_id]),
         reverse("tracker:member_add", args=[project.pk]),
-        reverse("tracker:member_remove", args=[project.pk, membership.pk]),
+        reverse("tracker:member_remove", args=[project.pk, membership_id]),
     ]
 
 
@@ -68,11 +73,23 @@ def test_login_with_fixture_password(client: Client, db: None) -> None:
 
 def test_viewer_cannot_write(viewer_client: Client, website: Project) -> None:
     counts = (Task.objects.count(), Membership.objects.count())
-    for url in _write_urls(website):
-        response = viewer_client.post(
-            url, {"title": "Sneaky", "role": "owner"}, headers=HTMX
-        )
-        assert response.status_code == 403, url
+    # Real ids and ids that exist nowhere get the same answer, so a viewer
+    # cannot probe which ids exist.
+    for task_id, membership_id in [_first_ids(website), (9999, 9999)]:
+        for url in _write_urls(website, task_id, membership_id):
+            response = viewer_client.post(
+                url, {"title": "Sneaky", "role": "owner"}, headers=HTMX
+            )
+            assert response.status_code == 403, url
+        # Opening the task form is refused too, not only saving it.
+        for name, args in [
+            ("task_create", [website.pk]),
+            ("task_edit", [website.pk, task_id]),
+        ]:
+            response = viewer_client.get(
+                reverse(f"tracker:{name}", args=args), headers=HTMX
+            )
+            assert response.status_code == 403, name
     assert (Task.objects.count(), Membership.objects.count()) == counts
 
 
@@ -84,7 +101,7 @@ def test_non_member_gets_404_everywhere(owner_client: Client) -> None:
     ]
     for url in pages:
         assert owner_client.get(url).status_code == 404, url
-    for url in _write_urls(budget):
+    for url in _write_urls(budget, *_first_ids(budget)):
         assert owner_client.post(url, headers=HTMX).status_code == 404, url
 
 
