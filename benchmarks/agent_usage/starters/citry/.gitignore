@@ -1,0 +1,6 @@
+# Created by start.sh, the tests and the checkers.
+db.sqlite3
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+test-results/
