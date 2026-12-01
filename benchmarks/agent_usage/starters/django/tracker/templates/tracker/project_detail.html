@@ -1,0 +1,124 @@
+{% extends "base.html" %}
+{% load tracker_ui %}
+{% comment %}
+  The project page. Three named parts ({% partialdef %}) are also rendered on
+  their own by the views:
+  - open-count and task-list are drawn in place on the page;
+  - tasks-changed sends both again as out-of-band swaps after a task is
+    saved or deleted, so the list and the count change together.
+{% endcomment %}
+{% block title %}{{ project.name }} · Task tracker{% endblock %}
+{% block content %}
+  <header class="page-head">
+    <div>
+      <a href="{% url 'tracker:project_list' %}" class="muted">← All projects</a>
+      <h1 data-testid="project-title">{{ project.name }}</h1>
+      {% if project.description %}<p class="muted">{{ project.description }}</p>{% endif %}
+    </div>
+    <div class="page-actions">
+      {% partialdef open-count inline %}
+        <span id="open-task-count"
+              class="open-count"
+              data-testid="open-task-count"
+              {% if oob %}hx-swap-oob="true"{% endif %}>{{ open_task_count }} open</span>
+      {% endpartialdef %}
+      {% if can_edit %}
+        <button type="button"
+                class="button button-primary"
+                hx-get="{% url 'tracker:task_create' project.pk %}"
+                hx-target="#task-dialog-body"
+                data-testid="task-new">New task</button>
+      {% endif %}
+    </div>
+  </header>
+  <section class="members-strip">
+    <div class="chip-row" data-testid="project-members">
+      {% for membership in project.memberships.all %}
+        {% member_chip membership.user %}
+      {% endfor %}
+    </div>
+    <a href="{% url 'tracker:project_members' project.pk %}"
+       data-testid="project-members-link">Manage members</a>
+  </section>
+  {% partialdef task-list inline %}
+    <section id="task-list" {% if oob %}hx-swap-oob="true"{% endif %}>
+      {% if tasks %}
+        <ul class="task-list">
+          {% for task in tasks %}
+            <li class="task-row{% if not task.is_open %} task-done{% endif %}"
+                data-testid="task-row"
+                x-data="{ expanded: false }">
+              <div class="task-main">
+                <button type="button"
+                        class="task-toggle"
+                        :aria-expanded="expanded"
+                        @click="expanded = !expanded"
+                        aria-label="Show details"
+                        data-testid="task-toggle">▸</button>
+                <span class="task-title" data-testid="task-title">{{ task.title }}</span>
+                {% status_badge task %}
+                {% priority_badge task %}
+                {% if task.assignee %}
+                  {% member_chip task.assignee %}
+                {% else %}
+                  <span class="muted" data-testid="task-unassigned">Unassigned</span>
+                {% endif %}
+                {% if task.due_date %}
+                  <span class="task-due" data-testid="task-due">{{ task.due_date|date:"Y-m-d" }}</span>
+                {% endif %}
+                {% if task.is_overdue %}
+                  <span class="badge badge-overdue" data-testid="task-overdue">Overdue</span>
+                {% endif %}
+                {% if can_edit %}
+                  <button type="button"
+                          class="button button-quiet"
+                          hx-get="{% url 'tracker:task_edit' project.pk task.pk %}"
+                          hx-target="#task-dialog-body"
+                          data-testid="task-edit">Edit</button>
+                {% endif %}
+              </div>
+              <div class="task-details"
+                   x-show="expanded"
+                   x-cloak
+                   data-testid="task-details">
+                {% if task.description %}
+                  {{ task.description|linebreaksbr }}
+                {% else %}
+                  <span class="muted">No description.</span>
+                {% endif %}
+              </div>
+            </li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p class="empty" data-testid="task-list-empty">No tasks yet.</p>
+      {% endif %}
+    </section>
+  {% endpartialdef %}
+  {% if can_edit %}
+    {# The dialog opens and closes on events the server sends with HX-Trigger. #}
+    <div class="dialog-backdrop"
+         x-data="{ open: false }"
+         x-show="open"
+         x-cloak
+         @task-dialog-open.window="open = true"
+         @task-dialog-close.window="open = false"
+         @keydown.escape.window="open = false">
+      <div class="dialog"
+           role="dialog"
+           aria-modal="true"
+           aria-labelledby="task-dialog-title"
+           data-testid="task-dialog"
+           x-trap.noscroll="open"
+           @click.outside="open = false">
+        <div id="task-dialog-body"></div>
+      </div>
+    </div>
+  {% endif %}
+{% endblock content %}
+{% partialdef tasks-changed %}
+  {% with oob=True %}
+    {% partial task-list %}
+    {% partial open-count %}
+  {% endwith %}
+{% endpartialdef %}
