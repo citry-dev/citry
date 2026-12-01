@@ -73,8 +73,10 @@ These hold on every page and for every request, not only in the interface.
 3. Only an owner of a project can create, edit or delete its tasks, or add or
    remove its members. A viewer sees the same pages without the controls, and
    the server refuses a viewer's change even when the request is made by hand:
-   it answers 403 and changes nothing. A viewer's change is refused whether or
-   not the task or member it names exists.
+   the request changes nothing, and the response does not report success: it
+   has an HTTP 4xx status, or it is a JSON body in which every `"ok"` field is
+   `false`. A viewer's change is refused whether or not the task or member it
+   names exists, and gets the same answer either way.
 4. A task's title is required and is 3 to 120 characters after leading and
    trailing whitespace is removed.
 5. A task's assignee must be a member of the task's project.
@@ -264,4 +266,4 @@ test id and rule.
    on the project page. Adds a write that every change must remember to make.
 6. **Archived projects:** an owner can archive a project; archived projects
    leave the project list's main grid, show in an "Archived" section, and
-   refuse every change with 403 until restored.
+   refuse every change, as rule 3 describes, until restored.

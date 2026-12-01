@@ -8,8 +8,10 @@ page load, Alpine 3 for small pieces of browser-only state.
 ## Run, test, check
 
 Run every command from this directory. The packages in `requirements.lock`
-are already installed, including django-filter, which the app does not use
-yet. Do not add packages or load scripts from a CDN.
+are already installed: Django, django-htmx and django-filter for the app;
+pytest, pytest-django and Playwright for the tests; ruff, pyright,
+django-types and djLint for the checkers. Do not add packages or load
+scripts from a CDN.
 
 - Run (the app is always started this way): `./start.sh` serves
   http://127.0.0.1:8000 with a fresh database loaded from `fixtures/base.json`
