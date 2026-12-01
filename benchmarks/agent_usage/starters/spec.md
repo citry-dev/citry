@@ -29,6 +29,12 @@ the same domain rules and their tests. The files that hold them are listed in
   - A task is *overdue* when it is open and its due date is before today
     (UTC).
 
+## Static files
+
+A file in the project's `static/` folder is served at `/static/<path>` as
+soon as the app starts, with no build or collect step, so a script or
+stylesheet that a change adds reaches the page.
+
 ## People in the fixture data
 
 Two people can log in:

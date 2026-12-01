@@ -16,21 +16,33 @@ leave. This directory holds that app.
 A Citry starter will join the Django one.
 
 Each starter directory is a complete Django project. An agent receives one of
-them as its workspace, with its `CLAUDE.md`. The grading scripts start a
+them as its workspace, with its `AGENTS.md` (its `CLAUDE.md` holds only
+`@AGENTS.md`, which points Claude Code there). The grading scripts start a
 starter only through its `start.sh`.
 
 ## Check a starter
 
 From a starter directory, with its `requirements.lock` installed and
-Playwright's Chromium downloaded (`playwright install chromium`):
+Playwright's Chromium downloaded (`playwright install chromium`), run its
+own tests:
 
 ```sh
 python -m pytest
-PORT=8000 ./start.sh &
-BASE_URL=http://127.0.0.1:8000 python -m pytest ../acceptance
 ```
 
-Restart `start.sh` before each acceptance run: the suite adds and removes
+Then run the acceptance suite against a fresh copy of the starter, with a
+static file added before the app starts (see
+[`acceptance/README.md`](acceptance/README.md)):
+
+```sh
+cp -R . /tmp/starter-copy && cd /tmp/starter-copy
+echo "acceptance static probe" > static/acceptance-probe.txt
+PORT=8000 ./start.sh &
+STATIC_PROBE=acceptance-probe.txt BASE_URL=http://127.0.0.1:8000 \
+  python -m pytest <path to>/starters/acceptance
+```
+
+Start the app again before each acceptance run: the suite adds and removes
 tasks and members, and expects the fixture data it starts from.
 
 From the repository root, check that the shared files match:

@@ -8,8 +8,15 @@ on how a starter draws its pages or talks to its server.
 ```sh
 pip install -r requirements.txt
 playwright install chromium
-BASE_URL=http://127.0.0.1:8000 python -m pytest
+STATIC_PROBE=acceptance-probe.txt BASE_URL=http://127.0.0.1:8000 \
+  python -m pytest
 ```
+
+Before starting the app, write a file into the starter's `static/` folder
+whose text contains `acceptance static probe`, and name it in
+`STATIC_PROBE`. The suite checks that the app serves it at
+`/static/<name>`, as it must serve any file an agent adds. Without
+`STATIC_PROBE` that one test is skipped.
 
 Start the app with its `start.sh` right before each run. The tests change
 "Mobile app" and "Research notes", and they expect the fixture data as it is
