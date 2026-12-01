@@ -10,8 +10,8 @@
     <script src="{% static 'vendor/htmx/ext/response-targets.min.js' %}" defer></script>
     {# Shows Django's error page for a failed htmx request while DEBUG is on. #}
     {% django_htmx_script %}
-    {# Alpine plugins must load before Alpine itself. #}
-    <script src="{% static 'vendor/alpine/plugins/focus.min.js' %}" defer></script>
+    <script src="{% static 'tracker/app.js' %}" defer></script>
+    {# Alpine plugins, when you add one, load before Alpine itself. #}
     <script src="{% static 'vendor/alpine/alpine.min.js' %}" defer></script>
   </head>
   {# Every htmx request sends the CSRF token, and response-targets lets an element choose where a 4xx response goes. #}
@@ -29,6 +29,7 @@
         </form>
       </header>
     {% endif %}
+    <p id="request-error" class="request-error" role="alert" hidden></p>
     <main class="page">
       {% block content %}
       {% endblock content %}

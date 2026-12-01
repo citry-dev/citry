@@ -25,10 +25,12 @@ def test_page_files_load(owner_page: Page, path: str) -> None:
 
 def test_login_page_files_load(page: Page) -> None:
     failures: list[str] = []
-    page.on(
-        "response",
-        lambda response: failures.append(response.url) if response.status >= 400 else None,
-    )
+
+    def check(response: Response) -> None:
+        if response.status >= 400:
+            failures.append(f"{response.status} {response.url}")
+
+    page.on("response", check)
     page.on("requestfailed", lambda request: failures.append(request.url))
     open_page(page, "/login/")
     assert failures == []

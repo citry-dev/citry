@@ -18,7 +18,8 @@ are already installed; do not add packages or load scripts from a CDN.
 - Check, all of which must pass:
   - `ruff check .` and `ruff format --check .`
   - `pyright`
-  - `djlint templates tracker/templates --lint` and `--check`
+  - `djlint templates tracker/templates --lint`, then the same command
+    with `--check`
   - `python manage.py check`
   - `python manage.py makemigrations --check --dry-run` after a model change
 
@@ -27,31 +28,37 @@ are already installed; do not add packages or load scripts from a CDN.
 - `config/`: settings and the root URLs (login and logout use Django's
   `LoginView` and `LogoutView`).
 - `tracker/models.py`: Project, Membership (role per project) and Task. Task
-  validation lives on the model, so every form applies it.
+  validation lives on the model, so every `ModelForm` applies it.
 - `tracker/rules.py`: who may see and change what, and the queries pages
-  share. Views call `get_project_for()` and `require_owner()` before they
-  read or write anything.
+  share. Views call `get_project_for()` before they read a project, and
+  `require_owner()` before they change anything.
 - `tracker/views.py` and `tracker/urls.py`: function views. Full pages render
-  a template; htmx endpoints render a named part of one.
-- `tracker/forms.py`: `ModelForm`s. Each form's `testid_prefix` gives its
-  fields `data-testid` values; `tracker/templates/tracker/forms/field.html`
-  draws every field.
+  a template; htmx endpoints render a named part of one and send a plain
+  (non-htmx) request back to the page.
+- `tracker/forms.py`: `ModelForm`s built on `TrackerFormMixin`, whose
+  `testid_prefix` gives each field its `data-testid` values and which
+  focuses the first field with an error.
+  `tracker/templates/tracker/forms/field.html` draws every field.
+- `tracker/middleware.py`: sends the whole page to the login page when an
+  htmx request arrives after the session has ended.
 - `tracker/templatetags/tracker_ui.py`: inclusion tags for the shared pieces
   (`member_chip`, `status_badge`, `priority_badge`, `role_badge`), each with
   its template in `tracker/templates/tracker/ui/`.
 - `templates/`: the page layout (`base.html`) and the login page.
 - `tracker/templates/tracker/`: one template per page, plus `task_form.html`
   for the dialog body. Parts that htmx updates are `{% partialdef %}` blocks.
+  The task dialog is a native `<dialog>`.
+- `tracker/static/tracker/`: `app.css`, and `app.js`, which shows a message
+  when an htmx request fails.
 - `static/vendor/`: htmx 2.0.11, Alpine 3.17.5 and their add-ons, as local
   files (`sources.json` lists versions and hashes). Loaded in `base.html`:
-  htmx, the `response-targets` extension, Alpine and its `focus` plugin.
-  Also available: htmx `head-support`, `preload`, `loading-states`,
-  `idiomorph-ext`; Alpine `collapse`, `persist`, `mask`, `intersect`,
-  `anchor`, `sort`.
+  htmx, the `response-targets` extension and Alpine. Also available: htmx
+  `head-support`, `preload`, `loading-states`, `idiomorph-ext`; Alpine
+  `focus`, `collapse`, `persist`, `mask`, `intersect`, `anchor`, `sort`.
 - `tests/`: pytest with pytest-django and Playwright. Tests find elements by
   `data-testid`; keep existing ids and add ids for new elements.
 
-## Tips
+## Django, htmx and Alpine tips
 
 - htmx 2 does not swap 4xx or 5xx responses by default. A form that returns
   422 on invalid input needs `hx-target-422` (the `response-targets`
@@ -63,20 +70,25 @@ are already installed; do not add packages or load scripts from a CDN.
   that part the same context as the full page.
 - To update several places from one response, add elements with
   `hx-swap-oob="true"` and matching `id`s; see the `tasks-changed` partial.
-- `django_htmx.http.trigger_client_event()` sends an `HX-Trigger` header.
-  The browser fires that event on the requesting element; Alpine can listen
-  with `@event-name.window`. The task dialog opens and closes this way.
+- `django_htmx.http.trigger_client_event()` sends an `HX-Trigger` header
+  (`HX-Trigger-After-Settle` with `after="settle"`). The browser fires that
+  event on the requesting element; Alpine can listen with
+  `@event-name.window`. The task dialog opens and closes this way.
 - `base.html` sends the CSRF token with every htmx request through
   `hx-headers`. A plain `<form method="post">` still needs `{% csrf_token %}`.
-- `hx-confirm="..."` asks before sending a request.
+- htmx replaces the swapped elements, so Alpine state inside them (such as
+  an open description) starts over after each swap.
+- htmx fires each event twice, as `htmx:afterSwap` and `htmx:after-swap`.
+  Alpine reads lowercase attribute names, so listen with `@htmx:after-swap`,
+  and give your own events kebab-case names.
+- A failed htmx request (an error status with no target, or no network)
+  changes nothing on the page; `app.js` shows a message for it.
 - Check permissions in the view with `rules.require_owner()`, not only by
   hiding a button: viewers can send requests by hand.
 - A new template tag or filter needs `{% load tracker_ui %}` in each template
   that uses it; `tests/test_templates.py` loads every template to catch this.
 - pytest runs with `--fail-on-template-vars`: a template that prints a
   variable the view did not pass fails the test.
-- Alpine's `x-cloak` keeps an element hidden until Alpine starts; `app.css`
-  defines the rule.
 
 ## Documentation
 
@@ -88,7 +100,7 @@ are already installed; do not add packages or load scripts from a CDN.
   - Out-of-band swaps: https://htmx.org/attributes/hx-swap-oob/
   - response-targets: https://htmx.org/extensions/response-targets/
 - Alpine 3: https://alpinejs.dev/start-here
-  - Focus plugin: https://alpinejs.dev/plugins/focus
+  - Plugins: https://alpinejs.dev/plugins/focus (and the pages beside it)
 - django-htmx: https://django-htmx.readthedocs.io/en/stable/
 - pytest-django: https://pytest-django.readthedocs.io/en/stable/
 - Playwright for Python: https://playwright.dev/python/docs/intro

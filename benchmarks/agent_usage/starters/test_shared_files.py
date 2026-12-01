@@ -28,7 +28,8 @@ SHARED = _shared_files()
 
 
 def test_list_is_sorted_and_unique() -> None:
-    assert SHARED == sorted(set(SHARED))
+    expected = sorted(set(SHARED))
+    assert expected == SHARED
 
 
 def test_there_is_a_starter() -> None:

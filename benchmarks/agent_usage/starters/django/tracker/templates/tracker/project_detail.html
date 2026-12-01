@@ -1,11 +1,10 @@
 {% extends "base.html" %}
 {% load tracker_ui %}
 {% comment %}
-  The project page. Three named parts ({% partialdef %}) are also rendered on
-  their own by the views:
-  - open-count and task-list are drawn in place on the page;
-  - tasks-changed sends both again as out-of-band swaps after a task is
-    saved or deleted, so the list and the count change together.
+  The project page defines three named parts ({% partialdef %}):
+  open-count and task-list are drawn in place on the page, and tasks-changed
+  wraps both as out-of-band swaps. After a task is saved or deleted, the view
+  renders only tasks-changed, so the list and the count change together.
 {% endcomment %}
 {% block title %}{{ project.name }} · Task tracker{% endblock %}
 {% block content %}
@@ -33,7 +32,7 @@
   </header>
   <section class="members-strip">
     <div class="chip-row" data-testid="project-members">
-      {% for membership in project.memberships.all %}
+      {% for membership in members %}
         {% member_chip membership.user %}
       {% endfor %}
     </div>
@@ -96,24 +95,19 @@
     </section>
   {% endpartialdef %}
   {% if can_edit %}
-    {# The dialog opens and closes on events the server sends with HX-Trigger. #}
-    <div class="dialog-backdrop"
-         x-data="{ open: false }"
-         x-show="open"
-         x-cloak
-         @task-dialog-open.window="open = true"
-         @task-dialog-close.window="open = false"
-         @keydown.escape.window="open = false">
-      <div class="dialog"
-           role="dialog"
-           aria-modal="true"
-           aria-labelledby="task-dialog-title"
-           data-testid="task-dialog"
-           x-trap.noscroll="open"
-           @click.outside="open = false">
-        <div id="task-dialog-body"></div>
-      </div>
-    </div>
+    {% comment %}
+      A native modal dialog: the browser keeps focus inside it, makes the page
+      behind it inert, and closes it on Escape. The server opens and closes it
+      with events in HX-Trigger headers; Cancel closes it in the browser.
+    {% endcomment %}
+    <dialog class="dialog"
+            aria-labelledby="task-dialog-title"
+            data-testid="task-dialog"
+            x-data
+            @task-dialog-open.window="$el.open || $el.showModal()"
+            @task-dialog-close.window="$el.close()">
+      <div id="task-dialog-body"></div>
+    </dialog>
   {% endif %}
 {% endblock content %}
 {% partialdef tasks-changed %}

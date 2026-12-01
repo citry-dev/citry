@@ -32,6 +32,7 @@
                       hx-target-422="#member-section"
                       hx-swap="outerHTML"
                       hx-confirm="Remove {{ membership.user|display_name }} from {{ project.name }}?"
+                      hx-disabled-elt="this"
                       data-testid="member-remove">Remove</button>
             {% endif %}
           </li>
@@ -43,6 +44,7 @@
               hx-target="#member-section"
               hx-target-422="#member-section"
               hx-swap="outerHTML"
+              hx-disabled-elt="find button[type=submit]"
               data-testid="member-form">
           <h2>Add a member</h2>
           {% if form.fields.user.queryset.exists %}

@@ -16,6 +16,15 @@ from playwright.sync_api import Page, expect
 PROJECT = f"/projects/{MOBILE}/"
 
 
+def _open_project(page: Page) -> None:
+    """Open the project page and make sure it rendered.
+
+    A check that a row is absent would otherwise pass on a broken page.
+    """
+    open_page(page, PROJECT)
+    expect(page.get_by_test_id("project-title")).to_have_text("Mobile app")
+
+
 def _open_count(page: Page) -> int:
     text = page.get_by_test_id("open-task-count").inner_text()
     match = re.search(r"\d+", text)
@@ -33,7 +42,9 @@ def _open_new_task_dialog(page: Page) -> None:
     expect(page.get_by_test_id("task-field-title")).to_be_visible()
 
 
-def _create_task(page: Page, title: str, **fields: str) -> None:
+def _create_task(page: Page, title: str, **fields: str) -> int:
+    """Create an open task through the dialog; return the new open count."""
+    before = _open_count(page)
     _open_new_task_dialog(page)
     page.get_by_test_id("task-field-title").fill(title)
     for name, label in fields.items():
@@ -41,6 +52,8 @@ def _create_task(page: Page, title: str, **fields: str) -> None:
     page.get_by_test_id("task-save").click()
     expect(page.get_by_test_id("task-dialog")).to_be_hidden()
     expect(task_row(page, title)).to_have_count(1)
+    expect(page.get_by_test_id("open-task-count")).to_have_text(f"{before + 1} open")
+    return before + 1
 
 
 def _expect_rejected(page: Page, field: str) -> None:
@@ -52,7 +65,7 @@ def _expect_rejected(page: Page, field: str) -> None:
 
 def test_create_task_updates_list_and_count_without_reload(owner_page: Page) -> None:
     page = owner_page
-    open_page(page, PROJECT)
+    _open_project(page)
     before = _open_count(page)
     mark_page(page)
     title = _unique_title("Write release notes")
@@ -75,14 +88,14 @@ def test_create_task_updates_list_and_count_without_reload(owner_page: Page) -> 
     expect(page.get_by_test_id("open-task-count")).to_have_text(f"{before + 1} open")
     assert_no_full_load(page)
 
-    open_page(page, PROJECT)
+    _open_project(page)
     expect(task_row(page, title).get_by_test_id("task-status")).to_have_text(
         "In progress"
     )
 
 
 def test_assignee_choices_are_the_members(owner_page: Page) -> None:
-    open_page(owner_page, PROJECT)
+    _open_project(owner_page)
     _open_new_task_dialog(owner_page)
     options = owner_page.get_by_test_id("task-field-assignee").locator("option")
     expect(options).to_have_count(4)
@@ -93,7 +106,7 @@ def test_assignee_choices_are_the_members(owner_page: Page) -> None:
 
 def test_blank_title_is_rejected_and_nothing_is_saved(owner_page: Page) -> None:
     page = owner_page
-    open_page(page, PROJECT)
+    _open_project(page)
     before = _open_count(page)
     rows_before = page.get_by_test_id("task-row").count()
 
@@ -106,13 +119,13 @@ def test_blank_title_is_rejected_and_nothing_is_saved(owner_page: Page) -> None:
     _expect_rejected(page, "title")
     expect(page.get_by_test_id("open-task-count")).to_have_text(f"{before} open")
 
-    open_page(page, PROJECT)
+    _open_project(page)
     expect(page.get_by_test_id("task-row")).to_have_count(rows_before)
 
 
 def test_short_title_is_rejected_and_input_is_kept(owner_page: Page) -> None:
     page = owner_page
-    open_page(page, PROJECT)
+    _open_project(page)
     _open_new_task_dialog(page)
     page.get_by_test_id("task-field-title").fill("ab")
     page.get_by_test_id("task-field-description").fill("Keep me.")
@@ -120,13 +133,13 @@ def test_short_title_is_rejected_and_input_is_kept(owner_page: Page) -> None:
 
     _expect_rejected(page, "title")
     expect(page.get_by_test_id("task-field-description")).to_have_value("Keep me.")
-    open_page(page, PROJECT)
+    _open_project(page)
     expect(task_row(page, "ab")).to_have_count(0)
 
 
 def test_past_due_date_is_rejected(owner_page: Page) -> None:
     page = owner_page
-    open_page(page, PROJECT)
+    _open_project(page)
     title = _unique_title("Backdated")
     _open_new_task_dialog(page)
     page.get_by_test_id("task-field-title").fill(title)
@@ -135,13 +148,13 @@ def test_past_due_date_is_rejected(owner_page: Page) -> None:
 
     _expect_rejected(page, "due_date")
     expect(page.get_by_test_id("task-field-title")).to_have_value(title)
-    open_page(page, PROJECT)
+    _open_project(page)
     expect(task_row(page, title)).to_have_count(0)
 
 
 def test_overdue_task_can_be_saved_with_its_date_unchanged(owner_page: Page) -> None:
     page = owner_page
-    open_page(page, PROJECT)
+    _open_project(page)
     row = task_row(page, "Fix login crash on Android")
     row.get_by_test_id("task-edit").click()
     expect(page.get_by_test_id("task-dialog")).to_be_visible()
@@ -157,10 +170,9 @@ def test_overdue_task_can_be_saved_with_its_date_unchanged(owner_page: Page) -> 
 
 def test_edit_starts_with_current_values_and_saves(owner_page: Page) -> None:
     page = owner_page
-    open_page(page, PROJECT)
+    _open_project(page)
     title = _unique_title("Translate store text")
-    _create_task(page, title, priority="Low", assignee="Olivia Owens")
-    before = _open_count(page)
+    before = _create_task(page, title, priority="Low", assignee="Olivia Owens")
     mark_page(page)
 
     task_row(page, title).get_by_test_id("task-edit").click()
@@ -182,7 +194,7 @@ def test_edit_starts_with_current_values_and_saves(owner_page: Page) -> None:
 
 def test_cancel_and_escape_close_without_saving(owner_page: Page) -> None:
     page = owner_page
-    open_page(page, PROJECT)
+    _open_project(page)
     title = _unique_title("Never saved")
 
     _open_new_task_dialog(page)
@@ -195,16 +207,15 @@ def test_cancel_and_escape_close_without_saving(owner_page: Page) -> None:
     page.keyboard.press("Escape")
     expect(page.get_by_test_id("task-dialog")).to_be_hidden()
 
-    open_page(page, PROJECT)
+    _open_project(page)
     expect(task_row(page, title)).to_have_count(0)
 
 
 def test_delete_asks_and_removes_without_reload(owner_page: Page) -> None:
     page = owner_page
-    open_page(page, PROJECT)
+    _open_project(page)
     title = _unique_title("Delete me")
-    _create_task(page, title)
-    before = _open_count(page)
+    before = _create_task(page, title)
     mark_page(page)
 
     task_row(page, title).get_by_test_id("task-edit").click()
@@ -218,5 +229,5 @@ def test_delete_asks_and_removes_without_reload(owner_page: Page) -> None:
     assert confirmations == ["confirm"]
     assert_no_full_load(page)
 
-    open_page(page, PROJECT)
+    _open_project(page)
     expect(task_row(page, title)).to_have_count(0)

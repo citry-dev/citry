@@ -1,7 +1,7 @@
 """The domain rules from spec.md ("Rules"), checked on the models directly.
 
-These tests use only tracker.models and tracker.rules, so they hold whatever
-draws the pages.
+These tests use only tracker.models and tracker.rules, so they apply to every
+starter, however it renders its pages.
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ def test_require_owner_refuses_viewers(viewer: User, website: Project) -> None:
 
 def test_members_are_ordered_owners_first(website: Project) -> None:
     usernames = [m.user.username for m in rules.members_of(website)]
-    assert usernames == ["alice", "owner", "bob", "viewer"]
+    assert usernames == ["brown", "owner", "bob", "viewer"]
 
 
 def test_task_order(website: Project) -> None:
@@ -119,17 +119,17 @@ def test_last_owner_cannot_be_removed(research: Project) -> None:
 def test_removing_a_member_unassigns_their_tasks_in_that_project(
     website: Project,
 ) -> None:
-    # Alice is a second owner of Website relaunch, so she may be removed. She
+    # Paula is a second owner of Website relaunch, so she may be removed. She
     # also has a task in Budget 2027, which must keep its assignee.
-    alice = Membership.objects.get(project=website, user__username="alice")
-    rules.remove_member(alice)
-    assert not website.tasks.filter(assignee__username="alice").exists()
+    paula = Membership.objects.get(project=website, user__username="brown")
+    rules.remove_member(paula)
+    assert not website.tasks.filter(assignee__username="brown").exists()
     assert website.tasks.filter(title="Draft homepage copy", assignee=None).exists()
     assert Task.objects.filter(
-        project__name="Budget 2027", assignee__username="alice"
+        project__name="Budget 2027", assignee__username="brown"
     ).exists()
 
 
 def test_users_not_in_project(research: Project) -> None:
     usernames = [u.username for u in rules.users_not_in(research)]
-    assert usernames == ["alice", "bob", "carmen", "dan"]
+    assert usernames == ["bob", "brown", "carmen", "dan"]

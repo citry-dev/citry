@@ -2,7 +2,7 @@
 
 Loading a template parses it, so this catches a broken tag, an unknown
 filter, a missing {% load %}, or an inclusion tag called with the wrong
-arguments, in templates that no other test renders.
+number of arguments, in templates that no other test renders.
 """
 
 from __future__ import annotations

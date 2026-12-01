@@ -47,6 +47,13 @@ h2 {
   color: var(--muted);
 }
 
+.request-error {
+  margin: 0;
+  padding: 0.6rem 1.5rem;
+  color: var(--accent-text);
+  background: var(--danger);
+}
+
 .empty {
   padding: 2rem;
   text-align: center;
@@ -348,21 +355,18 @@ h2 {
 
 /* Dialog */
 
-.dialog-backdrop {
-  position: fixed;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  background: rgb(15 20 30 / 45%);
-}
-
 .dialog {
   width: min(32rem, 100% - 2rem);
   max-height: calc(100vh - 2rem);
-  overflow: auto;
   padding: 1.25rem;
+  color: var(--text);
   background: var(--surface);
+  border: none;
   border-radius: var(--radius);
+}
+
+.dialog::backdrop {
+  background: rgb(15 20 30 / 45%);
 }
 
 .dialog-actions {

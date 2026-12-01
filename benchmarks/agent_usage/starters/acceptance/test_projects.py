@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from helpers import BUDGET, WEBSITE, chip_names, open_page
+from helpers import BUDGET, WEBSITE, expect_chips, open_page
 from playwright.sync_api import Page, expect
 
 
@@ -21,13 +21,8 @@ def test_owner_sees_their_projects_with_counts_roles_and_members(
 
     website = cards.filter(has_text="Website relaunch")
     expect(website.get_by_test_id("project-open-count")).to_have_text("4 open")
-    # Owners first, then by username: alice, owner, bob, viewer.
-    assert chip_names(website) == [
-        "Alice Brown",
-        "Olivia Owens",
-        "Bob Chen",
-        "Victor Vance",
-    ]
+    # Owners first, then by username (not by name): brown, owner, bob, viewer.
+    expect_chips(website, ["Paula Brown", "Olivia Owens", "Bob Chen", "Victor Vance"])
     research = cards.filter(has_text="Research notes")
     expect(research.get_by_test_id("project-open-count")).to_have_text("0 open")
 

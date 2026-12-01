@@ -11,7 +11,7 @@ from django.urls import reverse
 
 from tracker.models import Membership, Project, Task
 
-# Headers htmx sends with every request it makes.
+# The header that marks a request as coming from htmx (request.htmx reads it).
 HTMX = {"HX-Request": "true"}
 
 
@@ -220,9 +220,44 @@ def test_csrf_token_is_sent_with_htmx_requests(
     owner_client: Client, website: Project
 ) -> None:
     # base.html puts the token in hx-headers; without it every htmx POST
-    # would fail with 403 once CSRF checks are on.
+    # would fail with 403 in a real browser (the test client skips CSRF checks).
     response = owner_client.get(reverse("tracker:project_detail", args=[website.pk]))
     body = response.content.decode()
     start = body.index("hx-headers='") + len("hx-headers='")
     headers = json.loads(body[start : body.index("'", start)])
     assert headers["X-CSRFToken"]
+
+
+def test_expired_session_sends_htmx_to_login(client: Client, website: Project) -> None:
+    # Without the middleware htmx would follow the redirect and put the login
+    # page inside the dialog.
+    url = reverse("tracker:task_create", args=[website.pk])
+    response = client.get(url, headers=HTMX)
+    assert response.status_code == 200
+    assert response["HX-Redirect"].startswith(reverse("login"))
+
+
+@pytest.mark.parametrize("name", ["task_delete", "member_add", "member_remove"])
+def test_plain_posts_change_nothing(
+    owner_client: Client, website: Project, name: str
+) -> None:
+    task = _task(website, "Set up redirects")
+    membership = website.memberships.get(user__username="bob")
+    args = {
+        "task_delete": [website.pk, task.pk],
+        "member_add": [website.pk],
+        "member_remove": [website.pk, membership.pk],
+    }[name]
+    counts = (Task.objects.count(), Membership.objects.count())
+    response = owner_client.post(reverse(f"tracker:{name}", args=args))
+    assert response.status_code == 302
+    assert (Task.objects.count(), Membership.objects.count()) == counts
+
+
+def test_htmx_endpoints_vary_on_hx_request(
+    owner_client: Client, website: Project
+) -> None:
+    response = owner_client.get(
+        reverse("tracker:task_create", args=[website.pk]), headers=HTMX
+    )
+    assert "HX-Request" in response["Vary"]

@@ -1,7 +1,8 @@
 """Settings for the task tracker.
 
-The values come from the environment so start.sh, the tests and a developer
-shell can each point the app at their own database without editing this file.
+The secret key, debug mode and database path can come from the environment,
+so start.sh, the tests and a developer shell can each point the app at their
+own database without editing this file.
 """
 
 import os
@@ -15,11 +16,13 @@ SECRET_KEY = os.environ.get(
     "DJANGO_SECRET_KEY", "django-insecure-task-tracker-development-key"
 )
 
-# On by default so runserver serves static files and shows error pages while
-# you work. Set DJANGO_DEBUG=0 to see what a visitor would see.
+# On by default: runserver serves static files only while DEBUG is on, and
+# error pages show what went wrong while you work.
 DEBUG = os.environ.get("DJANGO_DEBUG", "1") == "1"
 
-ALLOWED_HOSTS = ["localhost", "127.0.0.1", "0.0.0.0", "[::1]"]
+# Graders may reach the app from another container under its host name, so
+# any host is accepted unless DJANGO_ALLOWED_HOSTS lists them (comma-separated).
+ALLOWED_HOSTS = os.environ.get("DJANGO_ALLOWED_HOSTS", "*").split(",")
 
 INSTALLED_APPS = [
     "django.contrib.auth",
@@ -41,6 +44,8 @@ MIDDLEWARE = [
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     # Sets request.htmx, so a view can tell an htmx request from a page load.
     "django_htmx.middleware.HtmxMiddleware",
+    # Listed after HtmxMiddleware, which sets request.htmx before this runs.
+    "tracker.middleware.HtmxLoginRedirectMiddleware",
 ]
 
 ROOT_URLCONF = "config.urls"

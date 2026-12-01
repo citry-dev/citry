@@ -183,8 +183,9 @@ exclude = [
     # and its cases contain deliberate mistakes.
     "benchmarks/errors/frameworks",
     "benchmarks/errors/cases",
-    # The agent benchmark's starter apps and acceptance suite are complete
-    # projects with their own checker settings (each starter's pyproject.toml).
+    # The agent benchmark's starter apps are separate projects checked with
+    # their own settings (each starter's pyproject.toml); the acceptance suite
+    # beside them follows the Django starter's settings.
     "benchmarks/agent_usage/starters",
     "packages/py/citry_core/tests/benchmark*.py",
     # The snippets in docs_site are read as source and shown to a reader, so their

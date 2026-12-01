@@ -39,10 +39,10 @@
     "model": "auth.user",
     "pk": 3,
     "fields": {
-      "username": "alice",
-      "first_name": "Alice",
+      "username": "brown",
+      "first_name": "Paula",
       "last_name": "Brown",
-      "email": "alice@example.com",
+      "email": "brown@example.com",
       "password": "!unusable",
       "is_active": true,
       "is_staff": false,

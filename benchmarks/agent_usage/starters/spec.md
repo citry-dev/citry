@@ -11,8 +11,8 @@ implementation is free to meet it in whatever way its stack prefers.
 
 ## Data
 
-Every build uses the same database tables, migrations and fixture data. The
-files that hold them are listed in [`shared-files.txt`](shared-files.txt) and
+Every build uses the same database tables, migrations and fixture data, and
+the same domain rules and their tests. The files that hold them are listed in [`shared-files.txt`](shared-files.txt) and
 are identical in every starter.
 
 - **Project:** a name (unique, up to 80 characters) and an optional
@@ -38,21 +38,22 @@ Two people can log in:
 | `owner` | `owner-password` | Olivia Owens |
 | `viewer` | `viewer-password` | Victor Vance |
 
-Four more people (Alice Brown, Bob Chen, Carmen Diaz, Dan Evans) appear as
+Four more people, Paula Brown (`brown`), Bob Chen (`bob`), Carmen Diaz
+(`carmen`) and Dan Evans (`dan`), appear as
 members and assignees but cannot log in. Dan Evans belongs to no project, so
 an owner can add him.
 
 | Project | Members (role) | Open tasks |
 | --- | --- | --- |
-| Website relaunch | Olivia (owner), Alice (owner), Bob (viewer), Victor (viewer) | 4 |
+| Website relaunch | Olivia (owner), Paula (owner), Bob (viewer), Victor (viewer) | 4 |
 | Mobile app | Olivia (owner), Carmen (viewer), Victor (viewer) | 3 |
 | Hiring plan | Carmen (owner), Olivia (viewer), Victor (viewer) | 2 |
-| Budget 2027 | Carmen (owner), Alice (viewer) | 1 |
+| Budget 2027 | Carmen (owner), Paula (viewer) | 1 |
 | Research notes | Olivia (owner), Victor (viewer) | 0 (no tasks) |
 
 Olivia owns three projects but only views "Hiring plan". Neither person who
-can log in belongs to "Budget 2027". The exact tasks are in
-`fixtures/base.json`; due dates are either in 2020 (always past) or in 2099
+can log in belongs to "Budget 2027". The exact tasks are in each
+starter's `fixtures/base.json`; due dates are either in 2020 (always past) or in 2099
 (always future), so "overdue" does not depend on the day the tests run.
 
 ## Rules
@@ -66,12 +67,14 @@ These hold on every page and for every request, not only in the interface.
    answers 404, so they cannot tell whether it exists.
 3. Only an owner of a project can create, edit or delete its tasks, or add or
    remove its members. A viewer sees the same pages without the controls,
-   and the server refuses a viewer's change (status 403) even when the
-   request is made by hand.
+   and the server refuses a viewer's change even when the request is made by
+   hand: it answers with a 4xx status (403 for the role check) and changes
+   nothing. A viewer's change is refused whether or not the task or member
+   it names exists.
 4. A task's title is required and is 3 to 120 characters after leading and
-   trailing spaces are removed.
+   trailing whitespace is removed.
 5. A task's assignee must be a member of the task's project.
-6. A due date cannot be set to a day in the past. A task whose stored due date
+6. A due date cannot be set to a day before today (UTC). A task whose stored due date
    is already past can still be saved while that date stays unchanged.
 7. A project always keeps at least one owner. Removing the last owner fails
    with the message "A project must keep at least one owner."
@@ -109,8 +112,8 @@ A person with no projects sees "You are not a member of any project yet."
 - A member chip for every member (same order as above) and a link to the
   members page.
 - The task list. Order: open tasks before done ones; then higher priority
-  first; then the earliest due date, with undated tasks last; then oldest
-  first. Each row shows:
+  first; then the earliest due date, with undated tasks last; then in the
+  order they were created. Each row shows:
   - the title;
   - a status badge and a priority badge;
   - the assignee's member chip, or "Unassigned";
@@ -124,12 +127,16 @@ A person with no projects sees "You are not a member of any project yet."
 
 **Task dialog.** "New task" and "Edit" open a dialog over the page with a
 form: Title, Description, Status, Priority, Assignee (the project's members,
-plus "Unassigned") and Due date. The edit form starts with the task's current
-values and also has a "Delete" button, which asks for confirmation first.
+plus "Unassigned") and Due date. A new task starts as "To do", "Medium",
+"Unassigned", with no due date. The edit form starts with the task's current
+values and also has a "Delete" button, which first asks for confirmation
+with the browser's own confirm dialog (`window.confirm`).
 "Cancel" and the Escape key close the dialog without saving.
 
 - **Save with errors:** the dialog stays open, shows each error next to its
-  field, keeps what the person typed, and saves nothing.
+  field, keeps what the person typed, and saves nothing. The browser's own
+  check on a field counts as showing its error, as long as the server
+  repeats the check (rule 9). The response status is up to the build.
 - **Save without errors:** the dialog closes, and the task list and the open
   count show the change without a full page load.
 - **Delete:** after confirmation, the dialog closes and the task disappears
@@ -137,13 +144,16 @@ values and also has a "Delete" button, which asks for confirmation first.
 
 ### Members page: `/projects/<id>/members/`
 
+- A link back to the project page.
 - A row per member, owners first, then by username: the member chip and a
   role badge.
 - For owners:
-  - a "Remove" button on each row, which asks for confirmation first;
+  - a "Remove" button on each row, which first asks for confirmation with
+    the browser's own confirm dialog;
   - an "Add a member" form with Person (people who are not members yet) and
-    Role, and an "Add member" button. When everyone is already a member, the
-    form says "Everyone is already a member." instead.
+    Role (starting as "Viewer"), and an "Add member" button. After a
+    successful add the form is empty again. When everyone is already a
+    member, the form says "Everyone is already a member." instead.
 - Adding or removing updates the list and the form without a full page load.
 - A failed change (such as removing the last owner) shows its error message
   on the page, and the list stays as it was.
@@ -162,7 +172,9 @@ values and also has a "Delete" button, which asks for confirmation first.
 
 Tests find elements only through these `data-testid` values, visible text,
 URLs and HTTP responses. Each build must put these ids on the elements
-described. An id marked "many" can appear more than once on a page.
+described. An id marked "many" can appear more than once on a page. An id
+described as "inside a card" or "inside a row" appears once in each card or
+row.
 
 | `data-testid` | Element | Where |
 | --- | --- | --- |
@@ -215,24 +227,25 @@ person's full name, with "Unassigned" for no assignee.
 Every browser test, against any build, waits the same way: open the page,
 wait until the network has been idle for 500 ms, then make assertions that
 retry until they pass or time out (5 seconds by default). A build must not
-need any other waiting rule. A confirmation dialog from the browser is
+need any other waiting rule, so a page must not keep a connection open
+(polling or streaming) that stops the network from going idle. A confirmation dialog from the browser is
 accepted. An uncaught script error in the page fails the test.
 
 ## Appendix: growth steps
 
-These are not built. If calibration shows the benchmark tasks are too easy
-for the weakest model setting, the same steps are added to every starter
-before the scored run, so the app has more pages, more callers of the shared
+These are not built. If a trial run shows the benchmark tasks are too easy
+even for the least capable model the benchmark tests, the same steps are
+added to every starter before the runs that count, so the app has more pages, more callers of the shared
 pieces and more rules. Each step keeps every earlier test id and rule.
 
 1. **"My tasks" page** (`/my-tasks/`): the logged-in person's open tasks
    across all their projects, grouped by project, each row with the project
-   name, status and priority badges and due date. Adds a fourth page that
+   name, status and priority badges and due date. Adds another page that
    uses the task row and member chip.
 2. **Comments on tasks:** a comment list and an "Add comment" form inside the
    task dialog. Members of either role may comment; only the author or a
-   project owner may delete a comment. Adds a third form, a second list that
-   updates without a full page load, and an author rule.
+   project owner may delete a comment. Adds another form, another list
+   that updates without a full page load, and an author rule.
 3. **Change a member's role:** a role select on each member row (owners
    only). Rule 7 now also blocks turning the last owner into a viewer.
 4. **Project settings page** (`/projects/<id>/settings/`): edit the name and

@@ -1,7 +1,8 @@
 """The task tracker's data: projects, their members, and their tasks.
 
 The validation rules a task must pass live on the model (field validators and
-Task.clean), so every form and every view that saves a task applies them.
+Task.clean), so every ModelForm applies them, and so does any code that calls
+full_clean() before saving.
 """
 
 from __future__ import annotations

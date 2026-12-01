@@ -5,7 +5,7 @@ These tests only read "Website relaunch", which no other test changes.
 
 from __future__ import annotations
 
-from helpers import HIRING, RESEARCH, WEBSITE, chip_names, open_page, task_row
+from helpers import HIRING, RESEARCH, WEBSITE, expect_chips, open_page, task_row
 from playwright.sync_api import Page, expect
 
 
@@ -13,12 +13,10 @@ def test_header_and_member_strip(owner_page: Page) -> None:
     open_page(owner_page, f"/projects/{WEBSITE}/")
     expect(owner_page.get_by_test_id("project-title")).to_have_text("Website relaunch")
     expect(owner_page.get_by_test_id("open-task-count")).to_have_text("4 open")
-    assert chip_names(owner_page.get_by_test_id("project-members")) == [
-        "Alice Brown",
-        "Olivia Owens",
-        "Bob Chen",
-        "Victor Vance",
-    ]
+    expect_chips(
+        owner_page.get_by_test_id("project-members"),
+        ["Paula Brown", "Olivia Owens", "Bob Chen", "Victor Vance"],
+    )
 
 
 def test_task_order(owner_page: Page) -> None:

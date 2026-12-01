@@ -14,6 +14,7 @@ from django.core.exceptions import ValidationError
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
+from django.views.decorators.vary import vary_on_headers
 from django_htmx.http import HttpResponseClientRedirect, trigger_client_event
 
 from tracker import rules
@@ -43,6 +44,7 @@ def _project_context(request: HtmxHttpRequest, project: Project) -> dict[str, An
     # so a partial never misses a value the full page has.
     return {
         "project": project,
+        "members": rules.members_of(project),
         "tasks": rules.tasks_for(project),
         "open_task_count": rules.open_task_count(project),
         "can_edit": rules.can_edit(request.user, project),
@@ -64,6 +66,11 @@ def project_detail(request: HtmxHttpRequest, project_id: int) -> HttpResponse:
 # posts it back: an invalid form comes back with status 422 and replaces the
 # dialog body; a saved task updates the task list and the open count with
 # out-of-band swaps and tells the dialog to close.
+#
+# These endpoints, like the member endpoints below, answer only htmx. A plain
+# request (a typed URL, or a form posted without JavaScript) is sent back to
+# the page the endpoint belongs to, after the same permission checks. They
+# vary on HX-Request so a cache never serves one kind of answer to the other.
 
 
 def _render_task_form(
@@ -77,8 +84,8 @@ def _render_task_form(
         status=status,
     )
     if not form.is_bound:
-        # Open the dialog only after the form is in the page, so the focus
-        # trap has something to focus.
+        # Open the dialog only after the form is in the page, so the
+        # browser can focus its first field.
         trigger_client_event(response, "task-dialog-open", after="settle")
     return response
 
@@ -94,11 +101,11 @@ def _render_tasks_changed(request: HtmxHttpRequest, project: Project) -> HttpRes
 
 @login_required
 @require_http_methods(["GET", "POST"])
+@vary_on_headers("HX-Request")
 def task_create(request: HtmxHttpRequest, project_id: int) -> HttpResponse:
     project = rules.get_project_for(request.user, project_id)
     rules.require_owner(request.user, project)
     if not request.htmx:
-        # The form only lives inside the project page's dialog.
         return redirect(project)
 
     data = request.POST if request.method == "POST" else None
@@ -111,6 +118,7 @@ def task_create(request: HtmxHttpRequest, project_id: int) -> HttpResponse:
 
 @login_required
 @require_http_methods(["GET", "POST"])
+@vary_on_headers("HX-Request")
 def task_edit(request: HtmxHttpRequest, project_id: int, task_id: int) -> HttpResponse:
     project = rules.get_project_for(request.user, project_id)
     rules.require_owner(request.user, project)
@@ -128,12 +136,15 @@ def task_edit(request: HtmxHttpRequest, project_id: int, task_id: int) -> HttpRe
 
 @login_required
 @require_POST
+@vary_on_headers("HX-Request")
 def task_delete(
     request: HtmxHttpRequest, project_id: int, task_id: int
 ) -> HttpResponse:
     project = rules.get_project_for(request.user, project_id)
     rules.require_owner(request.user, project)
     task = get_object_or_404(Task, pk=task_id, project=project)
+    if not request.htmx:
+        return redirect(project)
     task.delete()
     return _render_tasks_changed(request, project)
 
@@ -177,9 +188,12 @@ def project_members(request: HtmxHttpRequest, project_id: int) -> HttpResponse:
 
 @login_required
 @require_POST
+@vary_on_headers("HX-Request")
 def member_add(request: HtmxHttpRequest, project_id: int) -> HttpResponse:
     project = rules.get_project_for(request.user, project_id)
     rules.require_owner(request.user, project)
+    if not request.htmx:
+        return redirect("tracker:project_members", project_id=project.pk)
     form = MembershipForm(request.POST, project=project)
     if form.is_valid():
         form.save()
@@ -189,12 +203,15 @@ def member_add(request: HtmxHttpRequest, project_id: int) -> HttpResponse:
 
 @login_required
 @require_POST
+@vary_on_headers("HX-Request")
 def member_remove(
     request: HtmxHttpRequest, project_id: int, membership_id: int
 ) -> HttpResponse:
     project = rules.get_project_for(request.user, project_id)
     rules.require_owner(request.user, project)
     membership = get_object_or_404(Membership, pk=membership_id, project=project)
+    if not request.htmx:
+        return redirect("tracker:project_members", project_id=project.pk)
     try:
         rules.remove_member(membership)
     except ValidationError as exc:

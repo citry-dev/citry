@@ -12,7 +12,9 @@
     <label class="field-label" for="{{ field.auto_id }}">{{ field.label }}</label>
     {{ field }}
   {% endif %}
-  {% if field.help_text %}<small class="field-help">{{ field.help_text }}</small>{% endif %}
+  {% if field.help_text %}
+    <small class="field-help" id="{{ field.auto_id }}_helptext">{{ field.help_text }}</small>
+  {% endif %}
   {% if field.errors %}
     <ul class="field-errors"
         id="{{ field.auto_id }}_error"

@@ -25,6 +25,7 @@
               hx-post="{% url 'tracker:task_delete' project.pk task.pk %}"
               hx-confirm="Delete the task “{{ task.title }}”?"
               hx-swap="none"
+              hx-disabled-elt="this"
               data-testid="task-delete">Delete</button>
     {% endif %}
     <button type="button"

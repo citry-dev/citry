@@ -1,4 +1,4 @@
-"""Fixtures for the public tests.
+"""Fixtures for the starter's own tests.
 
 Every database test starts from fixtures/base.json, the same data start.sh
 loads, so tests can refer to the people and projects in spec.md.
@@ -48,7 +48,7 @@ def viewer(db: None) -> User:
 
 @pytest.fixture
 def website(db: None) -> Project:
-    """Olivia (owner) and Alice own it; Bob and Victor (viewer) view it."""
+    """Olivia (username `owner`) and Paula own it; Bob and Victor view it."""
     return Project.objects.get(name="Website relaunch")
 
 

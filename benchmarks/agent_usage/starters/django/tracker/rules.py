@@ -78,9 +78,12 @@ def get_project_for(user: AnyUser, project_id: int) -> Project:
     """The project, if the user is a member of it.
 
     Raises Http404 otherwise, so a non-member cannot tell whether the project
-    exists.
+    exists. The project is a plain row: ask members_of() and open_task_count()
+    for the values a page shows, so they are read after any change.
     """
-    project = projects_for(user).filter(pk=project_id).first()
+    project = Project.objects.filter(
+        pk=project_id, memberships__user_id=user.pk
+    ).first()
     if project is None:
         raise Http404("No such project.")
     return project
@@ -115,7 +118,7 @@ def tasks_for(project: Project) -> QuerySet[Task]:
     """The project's tasks in display order.
 
     Open tasks come before done ones; then higher priority first; then the
-    earliest due date, with undated tasks last; then oldest first.
+    earliest due date, with undated tasks last; then in the order they were created.
     """
     return (
         project.tasks.select_related("assignee")

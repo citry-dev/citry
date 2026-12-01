@@ -17,6 +17,7 @@ import pytest
 from helpers import log_in
 from playwright.sync_api import Browser, BrowserContext, Page
 
+
 @pytest.fixture(scope="session")
 def base_url() -> str:
     # Overrides pytest-base-url's fixture, so pytest-playwright resolves
@@ -64,9 +65,7 @@ def page(context: BrowserContext) -> Iterator[Page]:
     assert errors == [], f"uncaught script errors: {errors}"
 
 
-def _page_for(
-    browser: Browser, base_url: str, state: str
-) -> Iterator[Page]:
+def _page_for(browser: Browser, base_url: str, state: str) -> Iterator[Page]:
     context = browser.new_context(base_url=base_url, storage_state=Path(state))
     page = context.new_page()
     errors = _watch(page)

@@ -1,4 +1,4 @@
-"""Helpers the acceptance tests share: the readiness rule, login, and locators."""
+"""Helpers the acceptance tests share: waiting for a page, login, locators."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ WEBSITE, MOBILE, HIRING, BUDGET, RESEARCH = 1, 2, 3, 4, 5
 
 
 def open_page(page: Page, path: str) -> None:
-    """Open a page with the one readiness rule every build shares."""
+    """Open a page and wait for it the one way every test waits (spec.md)."""
     page.goto(path, wait_until="load")
     page.wait_for_load_state("networkidle")
 
@@ -51,13 +51,9 @@ def member_row(page: Page, name: str) -> Locator:
     )
 
 
-def chip_names(container: Locator) -> list[str]:
-    """The names shown by the member chips inside `container`, in page order."""
-    texts = container.get_by_test_id("member-chip").all_inner_texts()
-    return [_without_initials(text) for text in texts]
-
-
-def _without_initials(text: str) -> str:
-    # A chip shows initials and then the full name; keep the name.
-    lines = [part.strip() for part in text.split("\n") if part.strip()]
-    return lines[-1] if lines else ""
+def expect_chips(container: Locator, names: list[str]) -> None:
+    """The member chips inside `container` show these names, in this order."""
+    chips = container.get_by_test_id("member-chip")
+    expect(chips).to_have_count(len(names))
+    for index, name in enumerate(names):
+        expect(chips.nth(index)).to_contain_text(name)

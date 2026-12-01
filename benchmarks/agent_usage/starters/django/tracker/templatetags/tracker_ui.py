@@ -1,9 +1,9 @@
 """Small pieces of UI that many templates share.
 
 Each piece is an inclusion tag: a Python function that prepares the values
-and a template that draws them. A tag checks its arguments when the template
-loads, so a caller that passes the wrong ones fails loudly instead of drawing
-an empty chip.
+and a template that draws them. A tag checks how many arguments it gets when
+the template loads, so a call with a missing or extra argument fails loudly
+instead of drawing an empty chip.
 
     {% load tracker_ui %}
     {% member_chip user %}
