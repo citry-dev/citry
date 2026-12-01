@@ -1056,6 +1056,20 @@ once passed locally:
 - Prefer a robust solution over a one-line shortcut. When choosing between
   proper architecture and a quick patch, recommend the proper one outright.
 - Honest analysis. Do not validate user suggestions uncritically.
+- **Judge by evidence, and state results with confidence.**
+  - Judge a tool, library or design by what you checked: its code, its
+    tests, and whether it does the job. A label such as "alpha", "0.x",
+    "no releases yet" or "few stars" is one fact among others, not a
+    verdict. Report what you found when you read it.
+  - When work was done properly, state its result plainly and stand
+    behind it. Name the limits once, in their own section, and make them
+    specific: what was not measured, and what could change the result.
+    Then invite others to check it and try to break it. Do not attach
+    "preliminary", "early" or "tentative" to every mention, or hedge
+    every sentence. Repeated hedging reads as doubt about the work, not
+    as rigour.
+  - Caution about an uncertain claim means testing it (Mechanism 6,
+    "Prove uncertain behavior"), not softening the wording.
 - **Design docs must state error modes, not only the happy path.** When a
   design doc proposes a setting, field, format, or mechanism, say what happens
   on invalid or unexpected input: rejected at construction, ignored, defaulted,
