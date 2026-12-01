@@ -1,0 +1,376 @@
+/* Task tracker styles. Plain CSS, no build step. */
+
+:root {
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --text: #1d2330;
+  --muted: #5d6677;
+  --border: #dde1e8;
+  --accent: #2f5bd3;
+  --accent-text: #ffffff;
+  --danger: #b42318;
+  --radius: 8px;
+  --gap: 0.75rem;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: var(--text);
+  background: var(--bg);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+/* Alpine shows these once it has started. */
+[x-cloak] {
+  display: none !important;
+}
+
+a {
+  color: var(--accent);
+}
+
+h1 {
+  margin: 0.25rem 0;
+  font-size: 1.6rem;
+}
+
+h2 {
+  margin: 0 0 var(--gap);
+  font-size: 1.15rem;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.request-error {
+  margin: 0;
+  padding: 0.6rem 1.5rem;
+  color: var(--accent-text);
+  background: var(--danger);
+}
+
+.empty {
+  padding: 2rem;
+  text-align: center;
+  color: var(--muted);
+}
+
+/* Layout */
+
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: var(--gap);
+  padding: 0.6rem 1.5rem;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.brand {
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.topbar-user {
+  margin-left: auto;
+}
+
+.page {
+  max-width: 64rem;
+  margin: 0 auto;
+  padding: 1.5rem;
+}
+
+.page-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--gap);
+  margin-bottom: 1rem;
+}
+
+.page-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--gap);
+}
+
+.card {
+  padding: 1rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.narrow {
+  max-width: 24rem;
+  margin: 3rem auto;
+}
+
+/* Buttons and forms */
+
+.button {
+  padding: 0.45rem 0.9rem;
+  font: inherit;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.button-primary {
+  color: var(--accent-text);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.button-quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--accent);
+}
+
+.button-danger {
+  margin-right: auto;
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.button:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin-bottom: var(--gap);
+}
+
+.field-label {
+  font-weight: 600;
+  font-size: 0.9rem;
+}
+
+.field input,
+.field select,
+.field textarea {
+  padding: 0.45rem;
+  font: inherit;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.field-invalid input,
+.field-invalid select,
+.field-invalid textarea {
+  border-color: var(--danger);
+}
+
+.field-errors,
+.form-error {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--danger);
+  font-size: 0.9rem;
+}
+
+.form-error {
+  margin-bottom: var(--gap);
+}
+
+/* Member chip, badges */
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.15rem 0.6rem 0.15rem 0.15rem;
+  font-size: 0.85rem;
+  background: #eef1f6;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.chip-avatar {
+  display: inline-grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--accent-text);
+  background: var(--accent);
+  border-radius: 50%;
+}
+
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.badge {
+  display: inline-block;
+  padding: 0.1rem 0.5rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  border-radius: 4px;
+  background: #eef1f6;
+}
+
+.badge-status-todo {
+  background: #e7ecf7;
+}
+
+.badge-status-in_progress {
+  background: #fff1c2;
+}
+
+.badge-status-done {
+  background: #d8f3dc;
+}
+
+.badge-priority-3 {
+  background: #fde2e1;
+  color: var(--danger);
+}
+
+.badge-priority-1 {
+  color: var(--muted);
+}
+
+.badge-role-owner {
+  background: #e3e8ff;
+}
+
+.badge-overdue {
+  color: var(--accent-text);
+  background: var(--danger);
+}
+
+/* Projects */
+
+.project-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr));
+  gap: 1rem;
+  padding: 0;
+  list-style: none;
+}
+
+.project-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.project-name {
+  font-size: 1.1rem;
+  font-weight: 600;
+}
+
+.open-count {
+  font-weight: 600;
+}
+
+.members-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap);
+  margin-bottom: 1rem;
+}
+
+/* Tasks */
+
+.task-list,
+.member-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.task-row,
+.member-row {
+  padding: 0.6rem 0.8rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.task-row:last-child,
+.member-row:last-child {
+  border-bottom: none;
+}
+
+.task-main,
+.member-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.task-title {
+  flex: 1 1 12rem;
+  font-weight: 500;
+}
+
+.task-done .task-title {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.task-toggle {
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+
+.task-toggle[aria-expanded="true"] {
+  transform: rotate(90deg);
+}
+
+.task-details {
+  padding: 0.5rem 0 0 2rem;
+  color: var(--muted);
+}
+
+.task-due {
+  font-variant-numeric: tabular-nums;
+}
+
+.member-form {
+  margin-top: 1rem;
+}
+
+/* Dialog */
+
+.dialog {
+  width: min(32rem, 100% - 2rem);
+  max-height: calc(100vh - 2rem);
+  padding: 1.25rem;
+  color: var(--text);
+  background: var(--surface);
+  border: none;
+  border-radius: var(--radius);
+}
+
+.dialog::backdrop {
+  background: rgb(15 20 30 / 45%);
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}

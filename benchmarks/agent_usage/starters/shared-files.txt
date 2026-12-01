@@ -1,0 +1,12 @@
+# Files that are byte-identical in every starter: the data model, its
+# migrations, the fixture data, the domain rules and their tests.
+# test_shared_files.py checks that each starter has the same bytes.
+fixtures/base.json
+manage.py
+tests/conftest.py
+tests/test_domain.py
+tracker/__init__.py
+tracker/migrations/0001_initial.py
+tracker/migrations/__init__.py
+tracker/models.py
+tracker/rules.py

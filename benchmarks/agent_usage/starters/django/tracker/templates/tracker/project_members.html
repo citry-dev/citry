@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% load tracker_ui %}
+{% comment %}
+  The members page. After an owner adds or removes someone, the view renders
+  the member-section partial again: the list, the add form and any error.
+{% endcomment %}
+{% block title %}Members · {{ project.name }} · Task tracker{% endblock %}
+{% block content %}
+  <header class="page-head">
+    <div>
+      <a href="{{ project.get_absolute_url }}"
+         class="muted"
+         data-testid="members-back">← {{ project.name }}</a>
+      <h1>Members</h1>
+    </div>
+  </header>
+  {% partialdef member-section inline %}
+    <section id="member-section">
+      {% if error %}
+        <p class="form-error" role="alert" data-testid="member-error-form">{{ error }}</p>
+      {% endif %}
+      <ul class="member-list">
+        {% for membership in memberships %}
+          <li class="member-row" data-testid="member-row">
+            {% member_chip membership.user %}
+            {% role_badge membership.role %}
+            {% if can_edit %}
+              <button type="button"
+                      class="button button-quiet"
+                      hx-post="{% url 'tracker:member_remove' project.pk membership.pk %}"
+                      hx-target="#member-section"
+                      hx-target-422="#member-section"
+                      hx-swap="outerHTML"
+                      hx-confirm="Remove {{ membership.user|display_name }} from {{ project.name }}?"
+                      hx-disabled-elt="this"
+                      data-testid="member-remove">Remove</button>
+            {% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+      {% if can_edit %}
+        <form class="card member-form"
+              hx-post="{% url 'tracker:member_add' project.pk %}"
+              hx-target="#member-section"
+              hx-target-422="#member-section"
+              hx-swap="outerHTML"
+              hx-disabled-elt="find button[type=submit]"
+              data-testid="member-form">
+          <h2>Add a member</h2>
+          {% if form.fields.user.queryset.exists %}
+            {% for field in form %}{{ field.as_field_group }}{% endfor %}
+            <button type="submit" class="button button-primary" data-testid="member-add">Add member</button>
+          {% else %}
+            <p class="muted" data-testid="member-form-empty">Everyone is already a member.</p>
+          {% endif %}
+        </form>
+      {% endif %}
+    </section>
+  {% endpartialdef %}
+{% endblock content %}

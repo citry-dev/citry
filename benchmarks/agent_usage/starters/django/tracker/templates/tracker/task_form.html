@@ -1,0 +1,37 @@
+{% comment %}
+  The body of the task dialog on the project page. htmx loads it from
+  task_create or task_edit; an invalid submit returns it again with status 422.
+{% endcomment %}
+<h2 id="task-dialog-title">
+  {% if task %}
+    Edit task
+  {% else %}
+    New task
+  {% endif %}
+</h2>
+<form hx-post="{% if task %}{% url 'tracker:task_edit' project.pk task.pk %}{% else %}{% url 'tracker:task_create' project.pk %}{% endif %}"
+      hx-target="#task-dialog-body"
+      hx-target-422="#task-dialog-body"
+      hx-disabled-elt="find button[type=submit]"
+      data-testid="task-form">
+  {% if form.non_field_errors %}
+    <div class="form-error" role="alert" data-testid="task-error-form">{{ form.non_field_errors }}</div>
+  {% endif %}
+  {% for field in form %}{{ field.as_field_group }}{% endfor %}
+  <div class="dialog-actions">
+    {% if task %}
+      <button type="button"
+              class="button button-danger"
+              hx-post="{% url 'tracker:task_delete' project.pk task.pk %}"
+              hx-confirm="Delete the task “{{ task.title }}”?"
+              hx-swap="none"
+              hx-disabled-elt="this"
+              data-testid="task-delete">Delete</button>
+    {% endif %}
+    <button type="button"
+            class="button button-quiet"
+            @click="$dispatch('task-dialog-close')"
+            data-testid="task-cancel">Cancel</button>
+    <button type="submit" class="button button-primary" data-testid="task-save">Save</button>
+  </div>
+</form>

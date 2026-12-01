@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% load tracker_ui %}
+{% block title %}Projects · Task tracker{% endblock %}
+{% block content %}
+  <h1>Projects</h1>
+  {% if projects %}
+    <ul class="project-grid">
+      {% for project in projects %}
+        <li class="card project-card" data-testid="project-card">
+          <div class="project-card-head">
+            <a href="{{ project.get_absolute_url }}"
+               class="project-name"
+               data-testid="project-name">{{ project.name }}</a>
+            {% for membership in project.memberships.all %}
+              {% if membership.user_id == user.pk %}
+                {% role_badge membership.role %}
+              {% endif %}
+            {% endfor %}
+          </div>
+          {% if project.description %}<p class="muted">{{ project.description }}</p>{% endif %}
+          <p class="open-count" data-testid="project-open-count">{{ project.open_task_count }} open</p>
+          <div class="chip-row" aria-label="Members">
+            {% for membership in project.memberships.all %}
+              {% member_chip membership.user %}
+            {% endfor %}
+          </div>
+        </li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p class="empty" data-testid="project-list-empty">You are not a member of any project yet.</p>
+  {% endif %}
+{% endblock content %}
