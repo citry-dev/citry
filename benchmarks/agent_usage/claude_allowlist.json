@@ -1,0 +1,19 @@
+{
+  "claude_code_version": ["2.1.327"],
+  "common": {
+    "tools": ["Bash", "Edit", "Glob", "Grep", "NotebookEdit", "Read", "WebFetch", "Write"],
+    "mcp_servers": [],
+    "slash_commands": [],
+    "terminal_slash_commands": [],
+    "skills": [],
+    "plugins": [],
+    "agents": ["claude", "Explore", "general-purpose", "Plan", "statusline-setup"],
+    "apiKeySource": ["none"],
+    "permissionMode": ["dontAsk"],
+    "output_style": ["default"]
+  },
+  "stacks": {
+    "citry": {},
+    "django": {}
+  }
+}

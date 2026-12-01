@@ -6,11 +6,13 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -19,9 +21,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
+# run.py imports its sibling claude_code.py, as it does when run as a script.
+sys.path.insert(0, str(ROOT))
 SPEC = importlib.util.spec_from_file_location("agent_usage_runner", ROOT / "run.py")
 runner = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(runner)
+claude_code = runner.claude_code
 
 # This executable never invokes Codex or a model. It probes the same container
 # mounts and timer path while emitting the public JSON event shape.
@@ -49,6 +54,110 @@ if "smoke-timeout" in sys.argv:
     time.sleep(30)
 print(json.dumps({"type":"item.completed","item":{"type":"agent_message","text":"Smoke completed"}}))
 print(json.dumps({"type":"turn.completed","usage":{"input_tokens":11,"output_tokens":7}}))
+"""
+
+
+# This executable stands in for Claude Code. It never calls a model: it checks
+# what the harness gave it, probes the network when asked, and prints events
+# shaped like Claude Code's stream-json output. The test fills in the
+# placeholders before building the image.
+FAKE_CLAUDE = """#!/usr/local/bin/python
+import hashlib
+import json
+import os
+import pathlib
+import socket
+import subprocess
+import sys
+import time
+
+VERSION = __VERSION__
+INIT = __INIT__
+TOKEN_SHA256 = __TOKEN_SHA256__
+
+if sys.argv[1:] == ["--version"]:
+    print(VERSION + " (Claude Code)")
+    sys.exit(0)
+
+args = sys.argv[1:]
+model = args[args.index("--model") + 1]
+problems = []
+def check(condition, message):
+    if not condition:
+        problems.append(message)
+
+token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "")
+check(hashlib.sha256(token.encode()).hexdigest() == TOKEN_SHA256, "token did not arrive")
+check("ANTHROPIC_API_KEY" not in os.environ, "an API key arrived")
+check(os.environ.get("CLAUDE_CONFIG_DIR") == "/home/agent/.claude", "config directory")
+config = pathlib.Path("/home/agent/.claude")
+check(not config.exists() or not any(config.iterdir()), "config directory is not fresh")
+check(sorted(os.listdir("/home/agent")) in ([], [".gitconfig"]), "home is not fresh")
+managed = pathlib.Path("/etc/claude-code")
+check(sorted(os.listdir(managed)) == ["managed-settings.json", "mcp.json"], "managed directory")
+check(json.loads((managed / "mcp.json").read_text()) == {"mcpServers": {}}, "MCP servers configured")
+try:
+    (managed / "managed-settings.json").write_text("{}")
+    problems.append("managed settings are writable")
+except OSError:
+    pass
+for flag in ("--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands", "--tools"):
+    check(flag in args, "missing " + flag)
+check(not pathlib.Path("/grader").exists(), "grader visible")
+check(not pathlib.Path("/var/run/docker.sock").exists(), "docker socket visible")
+check(os.environ.get("HTTPS_PROXY") == "http://egress-proxy:3128", "proxy not set")
+check("Time limit:" in sys.stdin.read(), "prompt missing")
+if problems:
+    print("; ".join(problems), file=sys.stderr)
+    sys.exit(3)
+
+def emit(event):
+    print(json.dumps(event), flush=True)
+
+def usage(n, output):
+    return {"type": "assistant", "message": {"id": "msg_%d" % n, "content": [{"type": "text", "text": "step"}],
+            "usage": {"input_tokens": 3, "cache_read_input_tokens": 100, "output_tokens": output}}}
+
+init = dict(INIT, model=model)
+if model == "claude-smoke-contaminated":
+    init["mcp_servers"] = [{"name": "claude.ai Example", "status": "connected"}]
+emit(init)
+if model in ("claude-smoke-contaminated", "claude-smoke-timeout"):
+    time.sleep(30)
+if model == "claude-smoke-cap":
+    for n in range(2000):
+        emit(usage(n, 40))
+        time.sleep(0.05)
+if model == "claude-smoke-slow":
+    time.sleep(4)
+if model == "claude-smoke-network":
+    def curl(*extra):
+        result = subprocess.run(["curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "20", *extra],
+                                capture_output=True, text=True)
+        return {"exit": result.returncode, "status": result.stdout}
+    def direct(host):
+        try:
+            socket.create_connection((host, 443), timeout=5).close()
+            return "connected"
+        except OSError as error:
+            return type(error).__name__
+    probes = {
+        "docs": curl("https://docs.python.org/3/"),
+        "github": curl("https://github.com/"),
+        "github_without_proxy": curl("--noproxy", "*", "https://github.com/"),
+        "host_header": curl("-H", "Host: raw.githubusercontent.com",
+                            "https://docs.python.org/citry-dev/citry/main/README.md"),
+        "direct_ip": direct("1.1.1.1"),
+        "host_machine": direct("host.docker.internal"),
+    }
+    pathlib.Path("/workspace/network.json").write_text(json.dumps(probes))
+emit(usage(1, 7))
+emit({"type": "user", "message": {"content": [{"type": "tool_result", "content": "TOKEN=" + token}]}})
+print("diagnostic " + token, file=sys.stderr, flush=True)
+if model == "claude-smoke":
+    pathlib.Path("/workspace/leak.txt").write_text(token)
+emit({"type": "result", "subtype": "success", "is_error": False, "result": "Smoke completed",
+      "usage": {"input_tokens": 3, "output_tokens": 7}, "num_turns": 1})
 """
 
 
@@ -124,6 +233,49 @@ class InputTests(unittest.TestCase):
                         runner.execute(argparse.Namespace(plan=plan, auth_volume="unused"))
                     self.assertEqual(run.call_count, 1)
                     grade.assert_not_called()
+
+    def test_parallel_batches_refuse_codex(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            plan = Path(temporary) / "plan.json"
+            plan.write_text(json.dumps({"runs": ["first", "second"]}))
+            with (
+                patch.object(runner, "run") as run,
+                patch.object(runner, "load_run", return_value=(Path("first"), {"agent": "codex", "id": "first"})),
+            ):
+                with self.assertRaises(ValueError):
+                    runner.execute(argparse.Namespace(plan=plan, auth_volume="unused", parallel=2))
+                run.assert_not_called()
+
+    def test_prepare_claude_writes_settings_and_records_caps(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary, patch.object(runner, "image_id", return_value="sha256:test"):
+            options = argparse.Namespace(
+                agent="claude",
+                case="cards",
+                arm="llms",
+                timeout=15,
+                model="claude-test-model",
+                effort="max",
+                out=Path(temporary),
+                image="test",
+                proxy_image="proxy",
+                max_input_tokens=1000,
+                max_output_tokens=100,
+            )
+            directory = runner.prepare(options)
+            manifest = json.loads((directory / "run.json").read_text())
+            self.assertEqual(manifest["agent"], "claude")
+            self.assertEqual(manifest["stack"], "citry")
+            self.assertEqual((manifest["max_input_tokens"], manifest["max_output_tokens"]), (1000, 100))
+            self.assertEqual(manifest["egress"]["inspect"], ["citry.dev", "docs.python.org"])
+            config = directory / "claude-config"
+            self.assertEqual(sorted(path.name for path in config.iterdir()), ["managed-settings.json", "mcp.json"])
+            self.assertFalse((directory / "workspace/.agents").exists())
+            for change in ({"arm": "skill"}, {"model": "sonnet"}, {"effort": "extreme"}, {"max_output_tokens": 0}):
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    runner.prepare(argparse.Namespace(**(vars(options) | change)))
+            codex = argparse.Namespace(**(vars(options) | {"agent": "codex", "effort": "max"}))
+            with self.assertRaises(ValueError):
+                runner.prepare(codex)
 
 
 @unittest.skipUnless(os.environ.get("CITRY_AGENT_EVAL_DOCKER") == "1", "opt-in Docker verification")
@@ -235,6 +387,205 @@ class DockerTests(unittest.TestCase):
                 runner.grade(argparse.Namespace(directory=empty))
                 grade = json.loads((empty / "grade/result.json").read_text())
                 self.assertFalse(grade["passed"])
+
+
+@unittest.skipUnless(os.environ.get("CITRY_AGENT_EVAL_DOCKER") == "1", "opt-in Docker verification")
+class ClaudeDockerTests(unittest.TestCase):
+    """Exercise Claude Code trials behind the egress proxy, with a fake token and no model call."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.temporary = tempfile.TemporaryDirectory()
+        cls.root = Path(cls.temporary.name)
+        cls.base = os.environ.get("CITRY_AGENT_EVAL_IMAGE", runner.IMAGE)
+        cls.proxy = os.environ.get("CITRY_AGENT_EVAL_PROXY_IMAGE", runner.PROXY_IMAGE)
+        cls.fake = "citry-eval-claude-smoke:" + uuid.uuid4().hex[:10]
+        # A made-up token in the real token's format, so redaction is tested.
+        cls.token = "sk-ant-oat01-" + uuid.uuid4().hex + uuid.uuid4().hex
+        cls.token_file = cls.root / "config" / "token"
+        claude_code.store_token(cls.token_file, cls.token, repository=ROOT)
+        allowlist = claude_code.load_allowlist("citry")
+        init = {
+            "type": "system",
+            "subtype": "init",
+            "cwd": "/workspace",
+            "tools": list(claude_code.TOOLS),
+            "mcp_servers": [],
+            "slash_commands": allowlist["slash_commands"],
+            "skills": allowlist["skills"],
+            "agents": allowlist["agents"],
+            "plugins": [],
+            "apiKeySource": allowlist["apiKeySource"][0],
+            "permissionMode": allowlist["permissionMode"][0],
+            "output_style": allowlist["output_style"][0],
+            "claude_code_version": allowlist["claude_code_version"][0],
+        }
+        script = (
+            FAKE_CLAUDE.replace("__VERSION__", repr(allowlist["claude_code_version"][0]))
+            .replace("__INIT__", repr(init))
+            .replace("__TOKEN_SHA256__", repr(hashlib.sha256(cls.token.encode()).hexdigest()))
+        )
+        context = cls.root / "image"
+        context.mkdir()
+        (context / "claude").write_text(script)
+        # The image sets an API key so the test proves the harness removes it.
+        (context / "Dockerfile").write_text(
+            f"FROM {cls.base}\nUSER root\nRUN rm /usr/local/bin/claude\n"
+            "COPY --chmod=755 claude /usr/local/bin/claude\n"
+            "ENV ANTHROPIC_API_KEY=image-key-that-must-not-arrive\nUSER agent\n"
+        )
+        runner.docker("build", "-q", "-t", cls.fake, str(context), capture=True)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        runner.docker("image", "rm", cls.fake, capture=True)
+        cls.temporary.cleanup()
+
+    def prepare(self, model: str, *, image: str | None = None, timeout: int = 20, **caps: int) -> Path:
+        return runner.prepare(
+            argparse.Namespace(
+                agent="claude",
+                case="cards",
+                arm="llms",
+                model=model,
+                timeout=timeout,
+                effort="high",
+                image=image or self.fake,
+                proxy_image=self.proxy,
+                out=self.root / "runs",
+                max_input_tokens=caps.get("max_input_tokens", 1_000_000),
+                max_output_tokens=caps.get("max_output_tokens", 1_000_000),
+            )
+        )
+
+    def run_trial(self, directory: Path) -> dict:
+        runner.run(argparse.Namespace(directory=directory, auth_volume=None, token_file=self.token_file))
+        return json.loads((directory / "run.json").read_text())
+
+    def assert_cleaned_up(self, manifest: dict) -> None:
+        name = "citry-eval-" + manifest["id"]
+        for container in (name, name + "-proxy"):
+            self.assertFalse(runner.container_present(container))
+        self.assertFalse(runner.network_present(name + "-net"))
+
+    def assert_token_absent(self, directory: Path) -> None:
+        """The token must not reach any record, log or transcript outside the workspace."""
+        for path in directory.rglob("*"):
+            if path.is_file() and "workspace" not in path.relative_to(directory).parts:
+                self.assertNotIn(self.token.encode(), path.read_bytes(), path)
+
+    def test_isolation_records_and_redaction(self) -> None:
+        directory = self.prepare("claude-smoke")
+        manifest = self.run_trial(directory)
+        if manifest["status"] != "completed":
+            self.fail((directory / "stderr.log").read_text())
+        self.assertTrue(manifest["finished"])
+        self.assertIsNone(manifest["cap_fired"])
+        self.assertEqual(manifest["start_event_findings"], [])
+        self.assertEqual(manifest["usage"]["output_tokens"], 7)
+        self.assertEqual(
+            manifest["claude_code_version"], claude_code.load_allowlist("citry")["claude_code_version"][0]
+        )
+        audit = json.loads((directory / "container.json").read_text())[0]
+        mounts = {mount["Destination"]: mount["RW"] for mount in audit["Mounts"]}
+        self.assertEqual(mounts, {"/workspace": True, claude_code.MANAGED_DIR: False, claude_code.TRUST_DIR: False})
+        self.assertEqual(list(audit["NetworkSettings"]["Networks"]), ["citry-eval-" + manifest["id"] + "-net"])
+        self.assertTrue((directory / "init.json").is_file())
+        self.assertIn(claude_code.REDACTED, (directory / "events.jsonl").read_text())
+        self.assertIn(claude_code.REDACTED, (directory / "stderr.log").read_text())
+        self.assert_token_absent(directory)
+        # The fake wrote the token into the workspace; the record says so.
+        self.assertTrue(manifest["token_in_workspace"])
+        self.assert_cleaned_up(manifest)
+        with self.assertRaises(ValueError):
+            self.run_trial(directory)
+
+    def test_network_allows_only_listed_hosts(self) -> None:
+        directory = self.prepare("claude-smoke-network", timeout=120)
+        manifest = self.run_trial(directory)
+        if manifest["status"] != "completed":
+            self.fail((directory / "stderr.log").read_text())
+        probes = json.loads((directory / "workspace/network.json").read_text())
+        self.assertEqual(probes["docs"], {"exit": 0, "status": "200"})
+        self.assertNotEqual(probes["github"]["exit"], 0)
+        self.assertNotEqual(probes["github_without_proxy"]["exit"], 0)
+        self.assertEqual(probes["host_header"]["status"], "403")
+        self.assertNotEqual(probes["direct_ip"], "connected")
+        self.assertNotEqual(probes["host_machine"], "connected")
+        hosts = manifest["proxy_hosts"]
+        self.assertEqual(hosts["github.com"], {"connect_denied": 1})
+        self.assertIn("request_allowed", hosts["docs.python.org"])
+        self.assertIn("request_denied", hosts["docs.python.org"])
+        self.assert_token_absent(directory)
+        self.assert_cleaned_up(manifest)
+
+    def test_token_cap_stops_the_container(self) -> None:
+        directory = self.prepare("claude-smoke-cap", max_output_tokens=200)
+        manifest = self.run_trial(directory)
+        self.assertEqual(manifest["status"], "token_cap")
+        self.assertEqual(manifest["cap_fired"], "output_tokens")
+        self.assertGreaterEqual(manifest["usage"]["output_tokens"], 200)
+        self.assertLess(manifest["elapsed_seconds"], 15)
+        self.assertFalse(manifest["finished"])
+        self.assert_cleaned_up(manifest)
+        runner.grade(argparse.Namespace(directory=directory))
+
+    def test_contaminated_start_stops_early_and_is_not_scored(self) -> None:
+        directory = self.prepare("claude-smoke-contaminated")
+        manifest = self.run_trial(directory)
+        self.assertEqual(manifest["status"], "contaminated")
+        self.assertEqual(manifest["start_event_findings"], ["mcp_servers: claude.ai Example"])
+        self.assertLess(manifest["elapsed_seconds"], 15)
+        self.assert_cleaned_up(manifest)
+        with self.assertRaises(ValueError):
+            runner.grade(argparse.Namespace(directory=directory))
+
+    def test_timeout_stops_the_container(self) -> None:
+        directory = self.prepare("claude-smoke-timeout", timeout=3)
+        manifest = self.run_trial(directory)
+        self.assertEqual(manifest["status"], "timeout")
+        self.assertEqual(manifest["cap_fired"], "time")
+        self.assert_cleaned_up(manifest)
+
+    def test_parallel_attempts_share_one_token(self) -> None:
+        directories = [self.prepare("claude-smoke-slow") for _ in range(2)]
+        plan = self.root / f"plan-{uuid.uuid4().hex[:6]}.json"
+        plan.write_text(json.dumps({"runs": [str(directory) for directory in directories]}))
+        runner.execute(argparse.Namespace(plan=plan, auth_volume=None, token_file=self.token_file, parallel=2))
+        manifests = [json.loads((directory / "run.json").read_text()) for directory in directories]
+        self.assertEqual([manifest["status"] for manifest in manifests], ["completed", "completed"])
+        # The two attempts overlapped in time.
+        first, second = sorted(manifests, key=lambda manifest: manifest["started_at"])
+        self.assertLess(second["started_at"], first["finished_at"])
+        for directory, manifest in zip(directories, manifests, strict=True):
+            self.assertTrue((directory / "grade/result.json").is_file())
+            self.assert_cleaned_up(manifest)
+
+    def test_real_claude_code_starts_clean(self) -> None:
+        """
+        Run the pinned Claude Code with a proxy that refuses every host.
+
+        Claude Code prints its start event before its first model request, so
+        this checks the real tools, commands and skills against the allowlist
+        while the request itself never leaves the proxy.
+        """
+        directory = self.prepare("claude-sonnet-5-5", image=self.base, timeout=25)
+        path, manifest = runner.load_run(directory)
+        manifest["egress"] = {"tunnel": [], "inspect": []}
+        runner.write_json(path / "run.json", manifest)
+        manifest = self.run_trial(directory)
+        self.assertIn(manifest["status"], {"timeout", "agent_error"}, manifest.get("start_event_findings"))
+        self.assertEqual(manifest["start_event_findings"], [])
+        start = json.loads((directory / "init.json").read_text())
+        self.assertEqual(start["claude_code_version"], manifest["claude_code_version"])
+        allowed = {
+            host: counts for host, counts in manifest["proxy_hosts"].items() if any("allowed" in key for key in counts)
+        }
+        self.assertEqual(allowed, {})
+        self.assertIn("api.anthropic.com", manifest["proxy_hosts"])
+        self.assert_token_absent(directory)
+        self.assertFalse(manifest["token_in_workspace"])
+        self.assert_cleaned_up(manifest)
 
 
 if __name__ == "__main__":
