@@ -92,7 +92,8 @@ class MemberSection(Component):
 
     class State:
         project_id: int
-        # The browser may not change the project the guard checks.
+        # `_model = ()` lets the browser write no State field, so it cannot
+        # change the project the guard checks.
         _model = ()
 
     class Events(EventsBase[State]):
@@ -151,8 +152,8 @@ class MemberSection(Component):
         <p
           class="form-error"
           role="alert"
-          v-show="$error('remove')"
-          v-text="$error('remove')?.message || ''"
+          v-show="message"
+          v-text="message"
           data-testid="member-error-form"
         ></p>
         <ul class="member-list">
@@ -231,7 +232,27 @@ class MemberSection(Component):
 
     js = """
       $component({
+        data() {
+          return { message: '' };
+        },
+        computed: {
+          latestError() {
+            return this.$error();
+          },
+        },
+        watch: {
+          // A failed add or remove draws nothing again, so show its message
+          // here. An error about one field shows next to that field instead.
+          latestError(error) {
+            const fields = error?.fieldErrors || {};
+            const onAField = Object.keys(fields).some((name) => name !== '__all__');
+            this.message = error && !onAField ? fields.__all__ || error.message : '';
+          },
+        },
         onServerRender({ component, onEvent }) {
+          // A successful add or remove draws the section again, so an older
+          // message no longer applies.
+          component.message = '';
           // After a successful add the form starts empty again.
           onEvent('MemberSection:added', () => {
             component.$refs.addForm?.reset();

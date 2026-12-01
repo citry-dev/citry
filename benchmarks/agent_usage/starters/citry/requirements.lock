@@ -4,9 +4,8 @@
 #     --exclude-newer-package citry=2026-11-26 \
 #     --exclude-newer-package citry-core=2026-11-26 \
 #     --no-header -o requirements.lock
-# The Django starter uses the same 2026-11-15 cut-off, so the packages both
-# starters share have the same versions. Citry 1.3.0 and the citry-core it
-# needs came out on 2026-11-25, so only those two may be newer.
+# Citry 1.3.0 (2026-11-25) and the citry-core 2.1.2 it pins (2026-11-19)
+# came out after the 2026-11-15 cut-off, so only those two may be newer.
 asgiref==3.13.0
     # via django
 citry==1.3.0

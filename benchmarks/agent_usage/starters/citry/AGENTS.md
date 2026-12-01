@@ -2,9 +2,10 @@
 
 A team task tracker: log in, list projects, manage each project's tasks in a
 dialog, and manage its members. Owners change things; viewers only look.
-Django serves the pages and the login; the pages are Citry components with
-typed inputs. Citry events run Python for server changes without a full page
-load, and Vue (built into Citry) handles browser-only state.
+Django serves the pages and the login; the pages are Citry 1.3.0
+components with typed inputs. Citry events run Python for server changes
+without a full page load, and Vue (built into Citry) handles browser-only
+state.
 
 ## Run, test, check
 
@@ -26,8 +27,8 @@ are already installed. Do not add packages or load scripts from a CDN.
 
 ## Layout
 
-- `config/`: settings and the root URLs: login, logout, Citry's routes
-  under `/citry/`, and the tracker's pages.
+- `config/`: settings and the root URLs (login, logout, Citry's routes
+  under `/citry/`, and the tracker's pages).
 - `tracker/models.py`: Project, Membership (role per project) and Task. Task
   validation lives on the model, so every `ModelForm` applies it.
 - `tracker/rules.py`: who may see and change what, and the queries pages
@@ -38,10 +39,13 @@ are already installed. Do not add packages or load scripts from a CDN.
   and render one page component. `LoginView` is Django's, drawn by
   `LoginPage`.
 - `tracker/access.py`: `project_access()` and `owners_only()`, the `_context`
-  and `_guard` hooks every component with write events uses.
+  and `_guard` hooks every component with write events uses. A handler
+  that only reads, such as `TaskBoard.refresh`, skips the owners-only guard
+  with `@event(component_guard=False)`.
 - `tracker/forms.py`: `ModelForm`s that event handlers use to check what a
   form sends, and `field_errors()` for `EventError(fields=...)`.
-- `tracker/components/`: the components, found by autodiscovery. `ui.py`
+- `tracker/components/`: the components. Citry imports every module here at
+  startup (`autodiscover=True` in `citry_app.py`). `ui.py`
   holds the shared pieces (`MemberChip`, `StatusBadge`, `PriorityBadge`,
   `RoleBadge`, `FormField`); `layout.py` the page layout and shared CSS; one
   file per page. On the project page, `TaskBoard` holds the list, the open
@@ -60,7 +64,8 @@ Each tip ends with its source.
   `_context` and `_guard` (see `tracker/access.py`), not only by hiding a
   button. (https://citry.dev/v/1.3.0/security/#authorize-every-event)
 - Refuse a call with `EventError(message, status=403)` or `status=404`.
-  Raising Django's `Http404` or `PermissionDenied` in a handler answers 500.
+  Raising Django's `Http404` or `PermissionDenied` in `_guard` or a handler
+  fails the call with a 500.
   (https://citry.dev/v/1.3.0/security/#authorize-every-event)
 - A returned component renders only from the inputs you pass. Keep ids in
   `State`, with `_model = ()` so the browser cannot change them, and load the
@@ -73,29 +78,31 @@ Each tip ends with its source.
   the component afresh, which is how each dialog opening gets an empty form.
   (https://citry.dev/v/1.3.0/vue/component-options/#what-a-render-keeps)
 - Vue expressions cannot see Python values or `<c-for>` loop names. Send
-  values with `js_data()`, or let a row component emit an event, as
-  `TaskRow` does. (https://citry.dev/v/1.3.0/vue/#tell-python-from-vue)
+  values with `js_data()`. In a loop, move the row into its own component
+  that gets its id from `js_data()` and emits it, as `TaskRow` does. (https://citry.dev/v/1.3.0/vue/#tell-python-from-vue)
 - `actions.Dispatch("TaskEditor:changed", {})` fires a browser event from
   the component. An ancestor listens with `@TaskEditor:changed`, the
-  component itself with `onEvent`. DOM event names such as `close` are
-  refused.
+  component itself with `onEvent`. `actions.Dispatch` refuses DOM event
+  names such as `close`.
   (https://citry.dev/v/1.3.0/events/actions/#notify-browser-code-that-something-happened)
-- A component repeated in a loop needs `#c-key` on a page that uses Vue.
+- On a page that uses Vue, a component that `<c-for>` repeats needs a
+  `#c-key`; without one the page fails to render.
   (https://citry.dev/v/1.3.0/syntax/attributes/#c-key)
 - Template expressions have no builtins such as `len` or `str`; compute
   values in `template_data()`.
-  (https://citry.dev/v/1.3.0/security/#what-the-sandbox-blocks)
-- Pages call `get_token()`, which sets the CSRF cookie that event calls send.
+  (https://citry.dev/v/1.3.0/security/#why-builtins-are-not-available)
+- The views call `get_token()`, which sets the `csrftoken` cookie that
+  Citry's event calls send.
   A plain form needs a hidden `csrfmiddlewaretoken` input.
   (https://citry.dev/v/1.3.0/security/#use-djangos-token)
 - `citry check` reports unknown component inputs and form fields the
   handler's data class does not declare.
-  (https://citry.dev/v/1.3.0/advanced/cli/#check-component-templates)
+  (https://citry.dev/v/1.3.0/advanced/cli/#check-component-templates,
+  https://citry.dev/v/1.3.0/ide/template-linting/#check-form-fields)
 
 ## Documentation
 
-- Citry 1.3.0: https://citry.dev/v/1.3.0/ (index for agents:
-  https://citry.dev/llms.txt)
+- Citry 1.3.0: https://citry.dev/v/1.3.0/
   - Server events: https://citry.dev/v/1.3.0/events/
   - Event actions: https://citry.dev/v/1.3.0/events/actions/
   - Forms: https://citry.dev/v/1.3.0/events/forms/

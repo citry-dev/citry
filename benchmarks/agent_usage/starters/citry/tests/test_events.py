@@ -55,7 +55,8 @@ def test_viewer_cannot_write(viewer_client: Client, website: Project) -> None:
     task = _task(website, "Set up redirects")
     membership = website.memberships.get(user__username="bob")
     before = _counts()
-    # Real ids and ids that exist nowhere get the same answer (rule 3).
+    # Real ids and ids that exist nowhere get the same answer, so a viewer
+    # cannot probe which ids exist.
     for task_id, membership_id in [(task.pk, membership.pk), (9999, 9999)]:
         for component, handler, state, args in _write_calls(
             website, task_id, membership_id
@@ -85,6 +86,32 @@ def test_logged_out_call_is_refused(client: Client, website: Project) -> None:
     )
     assert status == 403
     assert "session has ended" in result["error"]["message"]
+
+
+def test_call_without_csrf_token_is_refused(owner: User, website: Project) -> None:
+    # The test client skips Django's CSRF check unless asked; the browser
+    # sends the token from the csrftoken cookie.
+    client = Client(enforce_csrf_checks=True)
+    client.force_login(owner)
+    before = _counts()
+    status, _ = call_event(
+        client,
+        TaskEditor,
+        "save",
+        state={"project_id": website.pk},
+        args={"title": "No token", "status": "todo", "priority": "2"},
+    )
+    assert status == 403
+    assert _counts() == before
+
+
+def test_viewer_can_refresh_the_list(viewer_client: Client, website: Project) -> None:
+    # Reading is open to every member; only changes need an owner.
+    status, result = call_event(
+        viewer_client, TaskBoard, "refresh", state={"project_id": website.pk}
+    )
+    assert status == 200
+    assert actions_of(result) == ["render"]
 
 
 def test_new_task_opens_the_dialog(owner_client: Client, website: Project) -> None:

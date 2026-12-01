@@ -1,10 +1,14 @@
-"""Call a component's Citry event over HTTP, as the browser does.
+"""Call a component's Citry event over HTTP from a test.
 
 The browser sends each call with the component's State token, which Citry
 signs when it renders the component. A test builds that token itself from the
-State values it wants, so it can call a handler without rendering a page.
-The call goes to the handler's own URL, which answers with the error's
-status (403, 404, 422) on the HTTP response.
+State values it wants (with `mint_state_token`, which Citry's docs do not
+cover), so it can call a handler without rendering a page.
+
+The call goes to the handler's own URL, which puts the error's status (403,
+404, 422) on the HTTP response. The browser sends its calls to one shared
+URL, `/citry/ext/events/call`, which answers 200 and puts the status in the
+result.
 """
 
 from __future__ import annotations
@@ -32,6 +36,8 @@ def call_event(
 
     The result is {"ok": True, "actions": [...]} or
     {"ok": False, "error": {"status", "code", "message", "fieldErrors"}}.
+    It is empty when Django refused the request before Citry saw it, as its
+    CSRF check does.
     """
     # Django loads the URL patterns, which mount Citry's routes, on the first
     # request; get_event_url() needs them mounted before that.
@@ -66,6 +72,8 @@ def call_event(
         content_type="application/citry-events+json",
         headers={X_CITRY_EVENTS_HEADER: "1"},
     )
+    if "json" not in response["Content-Type"]:
+        return response.status_code, {}
     return response.status_code, response.json()["results"][0]
 
 

@@ -1,9 +1,7 @@
 """Who is calling a Citry event, and whether they may change the project.
 
 Every component whose events change a project uses these two functions as
-its `_context` and `_guard` hooks, which Citry runs before each handler
-(EventsBase is `citry.Events`, imported under another name because a
-component's `citry` attribute hides the `citry` module inside its body):
+its `_context` and `_guard` hooks, which Citry runs before each handler:
 
     class Events(EventsBase[State]):
         def _context(self) -> ProjectAccess:
@@ -13,6 +11,8 @@ component's `citry` attribute hides the `citry` module inside its body):
             return owners_only(self.context)
 
 A handler that declares a `context` parameter then gets the ProjectAccess.
+The components import `citry.Events` as `EventsBase`, because a component's
+`citry = citry_app` line hides the `citry` module inside the class body.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ def project_access(request: RouteRequest, project_id: int) -> ProjectAccess:
 
     Raises EventError: 403 when the session has ended, and 404 when the
     person is not a member, so a non-member cannot tell whether the project
-    exists (spec rule 2).
+    exists.
     """
     # On Django, request.native is the HttpRequest, so the logged-in user
     # comes from Django's session as on any other view.
@@ -59,10 +59,10 @@ def project_access(request: RouteRequest, project_id: int) -> ProjectAccess:
 
 
 def owners_only(access: ProjectAccess) -> EventError | None:
-    """Refuse a change from anyone who is not an owner of the project (rule 3).
+    """Refuse a change from anyone who is not an owner of the project.
 
     A guard refuses a call when it returns an EventError. The guard runs
-    before Citry reads the call's data, so a viewer gets 403 whether or not
+    before Citry checks the call's data, so a viewer gets 403 whether or not
     the task or member the call names exists.
     """
     if access.can_edit:

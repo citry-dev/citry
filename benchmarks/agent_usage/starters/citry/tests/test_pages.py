@@ -1,7 +1,7 @@
 """Every page renders, for each kind of visitor.
 
-Rendering a page renders every component on it, so this also catches a
-component called with a missing or wrong input in pages no other test opens.
+Rendering a page renders every component on it, so these tests also catch a
+component called with a missing or wrong input.
 `citry --app config.urls:citry_app check` checks the templates without
 rendering them.
 """

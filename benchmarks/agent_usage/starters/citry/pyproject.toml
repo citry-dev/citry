@@ -21,9 +21,8 @@ select = [
     "PT",           # pytest style
     "RUF",
 ]
-# Django and Citry read class attributes such as `fields = [...]` and
-# `template = """..."""`; annotating each one as ClassVar would add noise
-# without catching bugs.
+# Django reads Meta options such as `fields = [...]` from class attributes;
+# annotating each one as ClassVar would add noise without catching bugs.
 ignore = ["RUF012"]
 
 [tool.pyright]

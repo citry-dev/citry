@@ -76,7 +76,7 @@ class MemberChip(Component):
 
 
 class RoleBadge(Component):
-    """ "Owner" or "Viewer"."""
+    """A badge that shows the role: "Owner" or "Viewer"."""
 
     citry = citry_app
 
@@ -182,9 +182,10 @@ class PriorityBadge(Component):
 class FormField(Component):
     """A form field: its label, its control (the default slot) and its error.
 
-    The error is a Vue prop, because it comes from the browser: bind it to the
-    form's `$error(...)`, as in `:error="fieldError('title')"`. The error's
-    test id is `<error_testid>`, for example "task-error-title".
+    The error is a Vue prop, not a Python input, because the server sends it
+    after the page has rendered. Bind it to the handler's error, as in
+    `:error="$error('add')?.fieldErrors?.user || ''"`. `error_testid` sets
+    the error's `data-testid`, such as "task-error-title".
     """
 
     citry = citry_app

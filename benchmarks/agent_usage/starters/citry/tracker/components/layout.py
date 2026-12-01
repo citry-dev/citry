@@ -18,7 +18,8 @@ class PageLayout(Component):
     class Kwargs:
         title: str
         # Django's CSRF token, for the plain forms that post to Django views
-        # (log in, log out). Citry's own event calls send it by themselves.
+        # (log in, log out). Citry's event calls read it from the csrftoken
+        # cookie instead.
         csrf_token: str
         # The logged-in person; None on the login page, which has no top bar.
         user: User | None = None
@@ -102,7 +103,8 @@ class PageLayout(Component):
         margin: 0;
       }
 
-      /* Vue shows these once it has started. */
+      /* Hide elements marked v-cloak until Vue starts, so a closed task
+         description does not show while the page loads. */
       [v-cloak] {
         display: none !important;
       }

@@ -48,9 +48,9 @@ MIDDLEWARE = [
 
 ROOT_URLCONF = "config.urls"
 
-# The pages are Citry components (tracker/components/). Django's template
-# engine stays configured for the pages Django itself renders, such as the
-# debug error pages.
+# The pages are Citry components (tracker/components/), so the app renders
+# no Django templates. The engine stays configured for Django views that
+# look a template up, such as the 404 and 500 pages when DEBUG is off.
 TEMPLATES = [
     {
         "BACKEND": "django.template.backends.django.DjangoTemplates",
@@ -98,7 +98,8 @@ USE_TZ = True
 
 STATIC_URL = "static/"
 # Files you add to static/ are served at /static/<path>. Citry serves its own
-# browser code (Vue and the Events runtime) from its routes under /citry/.
+# browser code (Vue and the script that sends event calls) from its routes
+# under /citry/.
 STATICFILES_DIRS = [BASE_DIR / "static"]
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"

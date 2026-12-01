@@ -14,9 +14,9 @@ import uuid
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from citry import Component
+from citry import CitryElement, Component
 from citry import Events as EventsBase
-from citry.ext.events import EventError, actions
+from citry.ext.events import EventError, actions, event
 from django.contrib.auth.models import User
 from django.urls import reverse
 
@@ -105,8 +105,9 @@ class TaskBoard(Component):
     class Kwargs:
         project: Project
         can_edit: bool
-        # The dialog's form, set by new_task and edit_task: a new key each
-        # time, so the form starts fresh (empty inputs, no old errors).
+        # The #c-key of the form in the dialog. new_task and edit_task pass a
+        # new key each time, so the form starts fresh (empty inputs, no old
+        # errors). Empty means the dialog holds no form.
         form_key: str = ""
         # The task the form edits; None for a new task.
         form_task: Task | None = None
@@ -116,7 +117,8 @@ class TaskBoard(Component):
 
     class State:
         project_id: int
-        # The browser may not change the project the guard checks.
+        # `_model = ()` lets the browser write no State field, so it cannot
+        # change the project the guard checks.
         _model = ()
 
     class Events(EventsBase[State]):
@@ -127,16 +129,25 @@ class TaskBoard(Component):
             return owners_only(self.context)
 
         def new_task(self, context: ProjectAccess):
-            return _board_with_form(context.project, task=None)
+            return [
+                _board(context, open_form=True),
+                actions.Dispatch("TaskBoard:open-dialog", {}),
+            ]
 
         def edit_task(self, data: EditTaskIn, context: ProjectAccess):
             task = context.project.tasks.filter(pk=data.task_id).first()
             if task is None:
                 raise EventError("This task no longer exists.", status=404)
-            return _board_with_form(context.project, task=task)
+            return [
+                _board(context, open_form=True, form_task=task),
+                actions.Dispatch("TaskBoard:open-dialog", {}),
+            ]
 
+        # Reading the list is open to every member, so this handler skips the
+        # owners-only _guard. _context still answers 404 to a non-member.
+        @event(component_guard=False)
         def refresh(self, context: ProjectAccess):
-            return TaskBoard(project=context.project, can_edit=context.can_edit)
+            return _board(context)
 
     def state_data(self, kwargs: Kwargs, slots: Slots) -> dict[str, Any]:
         return {"project_id": kwargs.project.pk}
@@ -271,15 +282,21 @@ class TaskBoard(Component):
     """
 
 
-def _board_with_form(project: Project, task: Task | None) -> list[Any]:
-    """The board with a fresh task form in its dialog, then open the dialog."""
-    board = TaskBoard(
-        project=project,
-        can_edit=True,
-        form_key=uuid.uuid4().hex,
-        form_task=task,
+def _board(
+    access: ProjectAccess, *, open_form: bool = False, form_task: Task | None = None
+) -> CitryElement:
+    """The board as each TaskBoard event draws it again.
+
+    Every event that renders the board builds it here, so a value the board
+    needs on each render is passed in one place. `open_form` puts a fresh
+    form in the dialog; `form_task` is the task it edits (None for a new one).
+    """
+    return TaskBoard(
+        project=access.project,
+        can_edit=access.can_edit,
+        form_key=uuid.uuid4().hex if open_form else "",
+        form_task=form_task,
     )
-    return [board, actions.Dispatch("TaskBoard:open-dialog", {})]
 
 
 class TaskRow(Component):
@@ -445,7 +462,8 @@ class TaskEditor(Component):
     class State:
         project_id: int
         task_id: int | None = None
-        # The browser may not change which project or task the form saves.
+        # `_model = ()` lets the browser write no State field, so it cannot
+        # change which project or task the form saves.
         _model = ()
 
     class Events(EventsBase[State]):
@@ -649,8 +667,8 @@ class TaskEditor(Component):
           },
         },
         watch: {
-          // After a failed save, focus stays on the Save button; move it to
-          // the first field with an error once the errors are on the page.
+          // After a failed save, move focus to the first field with an error,
+          // once the errors are on the page, so the person can fix it.
           saveError(error) {
             if (error) {
               this.$nextTick(() => {

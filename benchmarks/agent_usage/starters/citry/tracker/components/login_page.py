@@ -15,7 +15,8 @@ class LoginPage(Component):
 
     class Kwargs:
         csrf_token: str
-        # Where to go after logging in; Django's LoginView checks it.
+        # Where to go after logging in; Django's LoginView ignores a URL on
+        # another site.
         next_url: str = ""
         username: str = ""
         failed: bool = False
@@ -51,7 +52,11 @@ class LoginPage(Component):
               name="csrfmiddlewaretoken"
               c-value="csrf_token"
             />
-            <input type="hidden" name="next" c-value="next_url" />
+            <input
+              type="hidden"
+              name="next"
+              c-value="next_url"
+            />
             <label class="field">
               <span class="field-label">Username</span>
               <input
