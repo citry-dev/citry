@@ -51,8 +51,6 @@ CASES = ("cards", "browser", "events")
 CASE_STACKS = {"cards": "citry", "browser": "citry", "events": "citry"}
 # Statuses after which a batch carries on and the attempt is graded.
 SCORED_STATUSES = ("completed", "timeout", "token_cap")
-# The design scores a cap or a hang as the agent's doing, so these are never rerun.
-AGENT_CAUSED_STATUSES = ("timeout", "token_cap")
 # The design counts a harness crash or a stopped harness as an
 # infrastructure failure, so these are never scored.
 INFRASTRUCTURE_STATUSES = ("harness_error", "preflight_error", "cleanup_error", "interrupted")
@@ -1103,6 +1101,7 @@ def result_row(manifest: dict, grade: dict | None) -> dict:
             "rerun_by",
             "rerun_reason",
             "missing_reason",
+            "starter_sha256",
             "scored_as_agent_caused",
             "images",
             "prompt_sha256",
@@ -1149,6 +1148,9 @@ def grade_first_round(args: argparse.Namespace, directory: Path, manifest: dict)
         raise ValueError("Grade only a stopped attempt")
     if manifest["status"] == "contaminated":
         raise ValueError("A contaminated attempt is kept for inspection but not scored")
+    if manifest.get("missing_reason"):
+        # The decision came before the grade, as with a rerun.
+        raise ValueError("This attempt was reported missing, so it cannot be graded")
     if manifest["status"] not in SCORED_STATUSES:
         # Any other ending may be the agent's doing or the infrastructure's.
         # Deciding before the grade is known keeps the choice from depending
@@ -1499,10 +1501,13 @@ def rerun(args: argparse.Namespace) -> None:
     if (directory / "grade").exists():
         # The design decides on a rerun before anyone sees the grade.
         raise ValueError("This attempt was already graded, so it cannot be rerun")
-    if manifest["status"] in AGENT_CAUSED_STATUSES:
+    if manifest["status"] in SCORED_STATUSES:
+        # `execute` grades these without asking, so the design scores them.
         raise ValueError(f"The design scores an attempt that ended {manifest['status']}; grade it instead")
     if manifest.get("rerun_of"):
-        raise ValueError("This attempt is already a rerun; if it failed for an infrastructure reason, use `missing`")
+        raise ValueError(
+            "This attempt is already a rerun; if it failed for an infrastructure reason, use `run.py missing`"
+        )
     if manifest.get("rerun_by"):
         raise ValueError(f"This attempt was already rerun as {manifest['rerun_by']}")
     if not args.reason.strip():
@@ -1554,7 +1559,7 @@ def mark_missing(args: argparse.Namespace) -> None:
         raise ValueError("Only a first-round rerun can be reported as missing; rerun the original instead")
     if manifest["status"] in {"prepared", "running"}:
         raise ValueError("This attempt has not ended")
-    if manifest["status"] in AGENT_CAUSED_STATUSES:
+    if manifest["status"] in SCORED_STATUSES:
         raise ValueError(f"The design scores an attempt that ended {manifest['status']}; grade it instead")
     if (directory / "grade").exists():
         raise ValueError("This attempt was already graded, so it cannot be reported as missing")

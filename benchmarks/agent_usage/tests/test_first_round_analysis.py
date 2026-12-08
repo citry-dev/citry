@@ -70,6 +70,10 @@ def row(
         "failed_share": round(failed / units, 6),
         "requirements": {f"r{n}": n >= failed for n in range(units)},
         "flaky": [],
+        "case_sha256": f"case-{task}",
+        "grader_sha256": "grader",
+        "starter_sha256": f"starter-{stack}",
+        "images": {"base": "sha256:base", "django": "sha256:django", "citry": "sha256:citry"},
     }
     return values | changes
 
@@ -272,7 +276,7 @@ class PermutationTest(unittest.TestCase):
     def test_p_matches_an_exact_count_with_unequal_sizes(self) -> None:
         # Two tasks whose sides hold different numbers of attempts and whose
         # shares have different denominators, as after a missing attempt.
-        # Listing every split by hand gives the exact chance of a gap at
+        # The test lists every split itself to get the exact chance of a gap at
         # least as large; 10,000 shuffles must land within 4 standard errors.
         tasks = {
             "a": ([Fraction(0), Fraction(1, 2)], [Fraction(1, 2), Fraction(1), Fraction(1)]),
@@ -399,12 +403,31 @@ class ExcludedRowsTest(unittest.TestCase):
         with self.assertRaisesRegex(analysis.AnalysisError, "run.py missing"):
             judge(rows)
 
-    def test_a_capped_or_timed_out_attempt_cannot_be_rerun(self) -> None:
-        for status in ("token_cap", "timeout"):
+    def test_a_scored_ending_cannot_be_rerun_or_reported_missing(self) -> None:
+        for status in ("completed", "token_cap", "timeout"):
             rows = batch(even(10, 40))
             self.rerun(rows, 0, status=status)
             with self.subTest(status), self.assertRaisesRegex(analysis.AnalysisError, "which the design scores"):
                 judge(rows)
+
+    def test_reported_missing_needs_an_unscored_ending(self) -> None:
+        rows = batch(even(10, 40))
+        self.rerun(rows, 0, ending="missing")["status"] = "completed"
+        with self.assertRaisesRegex(analysis.AnalysisError, "not graded yet"):
+            judge(rows)
+        rows = batch(even(10, 40))
+        self.rerun(rows, 0)["missing_reason"] = "looked bad"
+        with self.assertRaisesRegex(analysis.AnalysisError, "graded and reported missing"):
+            judge(rows)
+
+    def test_an_interrupted_rerun_needs_a_recorded_reason(self) -> None:
+        rows = batch(even(10, 40))
+        fresh = self.rerun(rows, 0, ending="undecided")
+        fresh["status"] = "interrupted"
+        with self.assertRaisesRegex(analysis.AnalysisError, "rerun it"):
+            judge(rows)
+        fresh["missing_reason"] = "operator stopped the batch"
+        self.assertEqual(judge(rows)["sides"]["citry"]["missing_causes"], {"operator stopped the batch": 1})
 
     def test_missing_share_edge(self) -> None:
         # 5 tasks, 60 places: 6 missing is exactly 10%, which still gives a result.
@@ -452,6 +475,7 @@ class ExcludedRowsTest(unittest.TestCase):
             ("has not ended", {"graded": False, "status": "prepared"}),
             ("must be int", {"failed_units": None}),
             ("must be bool", {"finished": None}),
+            ("must be str", {"case_sha256": None}),
             ("is impossible", {"failed_units": 101}),
             ("that row is missing", {"graded": False, "status": "harness_error", "rerun_by": "gone"}),
         ]
@@ -490,8 +514,15 @@ class ExcludedRowsTest(unittest.TestCase):
         for item in again:
             item["id"] += "-again"
         rows = first + again
-        with self.assertRaisesRegex(analysis.AnalysisError, "different case, grader or image hashes"):
+        with self.assertRaisesRegex(analysis.AnalysisError, "different case, grader, image or starter"):
             analysis.select(rows, stage="scored")
+        with self.assertRaisesRegex(analysis.AnalysisError, "matches no row"):
+            analysis.select(rows, stage="scored", leave_out=[("plan-tset", TASKS[0])])
+        # A changed starter on one stack is caught too, as after a calibration growth step.
+        changed = [dict(item) for item in first]
+        changed[0]["starter_sha256"] = "starter-grown"
+        with self.assertRaisesRegex(analysis.AnalysisError, "starter"):
+            analysis.select(changed, stage="scored")
         original = analysis.select(rows, stage="scored", plans=["plan-test"])
         corrected = analysis.select(rows, stage="scored", leave_out=[("plan-test", TASKS[0])])
         self.assertEqual(len(original.settings[HEADLINE].scored(TASKS[0], "citry")), 6)
@@ -759,6 +790,9 @@ class RowContractTest(unittest.TestCase):
             "usage": {"output_tokens": 3},
             "rerun_reason": "outage",
             "rerun_by": "b",
+            "case_sha256": "case",
+            "starter_sha256": "starter",
+            "images": {"base": "sha256:base"},
         }
         built = runner.result_row(manifest, grade)
         attempt = analysis.graded_attempt(built)

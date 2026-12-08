@@ -544,7 +544,7 @@ never sees grade the finished app.
 
 A task lists requirements: behaviours it asks for, such as "the project
 list shows the footer". Each hidden check proves one requirement. The
-values the design fixes before any run (the token caps, the seed, how many
+values the design fixes before any run (the token caps, the seeds, how many
 attempts run in each usage window) are in its
 [pre-registration](../../docs/design/ai_development_benchmarks.md#pre-registration),
 so the commands below have no defaults for them.
@@ -707,13 +707,15 @@ are grader or harness failures, not the agent's.
 Any other status may be the agent's doing (a broken command) or the
 infrastructure's (a usage limit, an outage), so `execute` stops the batch
 and `grade` refuses it. Decide before grading: `grade --agent-caused`
-scores it and marks the row, and `rerun` (below) runs it again. A
-`contaminated` attempt, and one that ended `harness_error`,
-`preflight_error`, `cleanup_error` or `interrupted`, can only be rerun,
-since the design counts those as infrastructure failures. Until the
-pre-registration lists
-the log signals that mark an infrastructure failure, decide from the
-status and `stderr.log`.
+scores it and marks the row, and `rerun` (below) runs it again.
+
+Some statuses are infrastructure failures by the design, so `grade`
+refuses them even with `--agent-caused` and they can only be rerun:
+`contaminated`, `interrupted` (a person stopped the harness), and the
+harness errors `harness_error`, `preflight_error` and `cleanup_error`.
+Until the pre-registration lists the log signals that mark an
+infrastructure failure, decide the other statuses from the status and
+`stderr.log`.
 
 `grade/result.json` holds every try, and `row.json` the attempt's row.
 
@@ -743,7 +745,7 @@ status and `stderr.log`.
 | `failed_units`, `units` | The two whole numbers behind `failed_share`, which the analysis divides exactly |
 | `rerun_of` | The id of the attempt this one reran |
 | `rerun_by`, `rerun_reason` | The rerun that replaced this attempt, and the reason given for it |
-| `missing_reason` | The reason given with `missing` for a rerun that failed for an infrastructure reason too |
+| `missing_reason` | The reason given to `run.py missing` for a rerun that failed for an infrastructure reason too |
 | `scored_as_agent_caused` | True when a person scored an attempt that ended outside `completed`, `timeout` and `token_cap` |
 | `images`, `prompt_sha256`, `case_sha256`, `grader_sha256`, `claude_code_version` | What it ran with |
 
@@ -875,22 +877,27 @@ place in its block, and records `rerun_of` and the reason. The old
 attempt's start still counts against the usage window.
 
 `rerun` refuses an attempt that has not ended, one already graded (the
-decision comes before the grade), one that ended `timeout` or
-`token_cap` (the design scores a hang or a cap), one that is itself a
-rerun, and one already rerun. Without `--plan`, the new attempt is in no
+decision comes before the grade), one that ended `completed`, `timeout`
+or `token_cap` (`execute` grades those, so the design scores them), one
+that is itself a rerun, and one already rerun. Without `--plan`, the new attempt is in no
 plan, and the old start no longer counts against the window. See
 [Grade an attempt](#grade-an-attempt) for when to rerun and when to grade
 with `--agent-caused`.
 
 If a rerun fails for an infrastructure reason too, the design reports
 the attempt as missing. A contaminated rerun, or one that ended with a
-harness status such as `harness_error`, counts as missing without a
-command. For any other ending, decide before grading: grade it with
-`--agent-caused`, or record it as missing with the reason:
+harness error, counts as missing without a command. For an `interrupted`
+rerun, or one that ended `agent_error` or `incomplete`, decide before
+grading: grade it with `--agent-caused` (not for `interrupted`), or
+record it as missing with the reason:
 
 ```sh
 python run.py missing runs/RERUN --reason "provider outage"
 ```
+
+`missing` refuses an attempt that is not a rerun, one that has not
+ended, one that ended `completed`, `timeout` or `token_cap`, and one
+already graded; `grade` refuses a rerun reported missing.
 
 ### Judge the first round
 
@@ -902,18 +909,19 @@ makes no model or Docker calls.
 
 A setting is one model at one effort level, written `MODEL/EFFORT`. The
 headline setting is the one whose result the round reports; calibration
-picks it. For a stage's rows:
+picks it. Run `calibration` on the calibration rows and `verdict` on the
+scored rows:
 
 ```sh
 python first_round_analysis.py calibration runs/rows.json \
   --out runs/calibration
 python first_round_analysis.py verdict runs/rows.json \
   --out runs/result --headline claude-sonnet-5-5/medium \
-  --seed SEED --tasks TASK ... --attempts-per-task 6
+  --seed PERMUTATION_SEED --tasks TASK ... --attempts-per-task 6
 ```
 
-The permutation test's `--seed`, the task names and the attempt count
-come from the pre-registration. Each command writes `analysis.json`,
+`PERMUTATION_SEED`, the task names and the attempt count come from the
+pre-registration. Each command writes `analysis.json`,
 with every number the rules read, and `summary.md`, the same result as
 tables.
 
@@ -928,9 +936,11 @@ choose among a stage's rows:
 The design voids a task when the audit finds a grader bug, runs it
 again, and reports the headline both ways. With the first run in
 `plan-A` and the second in `plan-B`, `--plan plan-A` gives the original
-headline and `--leave-out plan-A:TASK` the corrected one. Without them,
-the script stops when one task's attempts were graded with different
-task, grader or image hashes.
+headline and `--leave-out plan-A:TASK` the corrected one. Without one
+of these options, the script stops when one task's attempts were graded
+with different task, grader, image or starter hashes. A `--leave-out`
+that matches no row stops it too, so a mistyped plan cannot leave the
+rows in.
 
 #### How the script counts attempts
 
@@ -940,9 +950,9 @@ anything it fills each place:
 
 - A graded attempt is scored.
 - An attempt that `rerun` replaced was an infrastructure failure. Its
-  graded rerun is scored in its place. The report counts reruns per side
-  by the reason given, by the status the attempt ended with, and
-  contaminated attempts separately.
+  graded rerun is scored in its place. The report counts reruns per
+  side, by the reason given and by the status the replaced attempt ended
+  with, and counts contaminated attempts separately.
 - A rerun that counts as missing (see
   [Rerun a failed attempt](#rerun-a-failed-attempt)) leaves its place
   missing, and so does a place that `--tasks` and `--attempts-per-task`
@@ -951,8 +961,9 @@ anything it fills each place:
 
 The script stops with a message, instead of guessing, for an attempt
 that has not ended, is not graded yet, still waits for a decision
-(grade, rerun, or `missing`), ended `timeout` or `token_cap` but was
-rerun, or was graded although it ended with a harness status.
+(grade, rerun, or `missing`), ended `completed`, `timeout` or
+`token_cap` but was rerun or reported missing, or was graded although
+it ended with an infrastructure status or was reported missing.
 
 #### What decides the outcome
 
@@ -964,7 +975,9 @@ four rules decide, in each direction:
 
 1. The side's mean is at least 30% lower than the other side's, and at
    least 5 points lower.
-2. The one-sided permutation test gives p < 0.05.
+2. The one-sided permutation test gives p < 0.05. The test shuffles
+   which side each attempt belongs to, within each task, and counts how
+   often the shuffled gap is at least as large as the real one.
 3. The side's mean is strictly lower on at least 3 tasks.
 4. Rule 1 still holds with any one task left out.
 
@@ -1017,7 +1030,8 @@ clean and scored counts per side beside it. `pick.rule` names the step
 of the design's rule that decided, with `pick.headline` and
 `pick.second`; when the rule picks no pair, `pick.action` says what the
 design does next. `--ladder` takes the settings weakest first; without
-it the script uses the design's ladder of four settings. It stops when a
+it the script uses the design's ladder, its four settings from weakest
+to strongest. It stops when a
 ladder setting has no scored attempt or a row's setting is not on the
 ladder. `token_cap` says whether more than 10% of the attempts at the
 two chosen settings reached the token cap.

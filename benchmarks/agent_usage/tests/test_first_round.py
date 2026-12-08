@@ -397,7 +397,7 @@ class PrepareTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary, patch.object(runner, "image_id", return_value="sha256:proxy"):
             directory = runner.prepare_first_round(options(Path(temporary)), images=IMAGES)
             path, manifest = runner.load_run(directory)
-            for status in ("token_cap", "timeout"):
+            for status in ("completed", "token_cap", "timeout"):
                 manifest["status"] = status
                 runner.write_json(path / "run.json", manifest)
                 with self.subTest(status), self.assertRaisesRegex(ValueError, "grade it instead"):
@@ -424,6 +424,14 @@ class PrepareTests(unittest.TestCase):
             fresh = json.loads((new / "run.json").read_text())
             self.assertEqual(fresh["missing_reason"], "provider outage")
             self.assertEqual(runner.result_row(fresh, None)["missing_reason"], "provider outage")
+            # Once reported missing, it cannot be graded after all.
+            with self.assertRaisesRegex(ValueError, "reported missing"):
+                runner.grade(argparse.Namespace(directory=new, cases_dir=SAMPLE, agent_caused=True))
+            # The design scores a completed attempt, so it cannot be reported missing.
+            fresh["status"] = "completed"
+            runner.write_json(path / "run.json", fresh)
+            with self.assertRaisesRegex(ValueError, "grade it instead"):
+                runner.mark_missing(argparse.Namespace(directory=new, reason="looked bad"))
 
     def test_row_counts_every_token_kind(self) -> None:
         manifest = {

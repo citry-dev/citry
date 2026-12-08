@@ -22,8 +22,8 @@ into the pre-registration manifest, so the choices the design leaves
 open are fixed in this file or given on the command line.
 
 Fractions are compared exactly: each graded row carries the whole numbers
-`failed_units` and `units`, so a share at exactly 30% or 5 points is not
-moved across a threshold by rounding.
+`failed_units` and `units`, so a gap of exactly 30% or exactly 5 points is
+not moved across a threshold by rounding.
 """
 
 from __future__ import annotations
@@ -93,14 +93,16 @@ PILOT_TOO_EASY = 10
 
 # Statuses as run.py writes them. These two mean the attempt has not ended.
 NOT_ENDED = frozenset({"prepared", "running"})
-# run.py grades these without asking; any other status needs a person's
-# decision first (grade with --agent-caused, or rerun).
+# run.py grades these without asking, so the design scores them. For any
+# other status a person decides first: grade with --agent-caused, or rerun.
 SCORED_STATUSES = frozenset({"completed", "timeout", "token_cap"})
-# The design scores a cap or a hang, so an attempt that ended so is never rerun.
-AGENT_CAUSED_STATUSES = frozenset({"timeout", "token_cap"})
 # The design counts a harness crash or a stopped harness as an
 # infrastructure failure, so such an attempt is never scored.
 INFRASTRUCTURE_STATUSES = frozenset({"harness_error", "preflight_error", "cleanup_error", "interrupted"})
+# A rerun that ends with one of these harness errors is missing without a
+# person's decision. `interrupted` is left out: a person stopped the run,
+# so a person records why with `run.py missing`.
+HARNESS_ERRORS = frozenset({"harness_error", "preflight_error", "cleanup_error"})
 # `cap_fired` values that mean a token cap stopped the attempt.
 TOKEN_CAPS = frozenset({"input_tokens", "output_tokens"})
 
@@ -134,6 +136,8 @@ class Attempt:
     token_cap: bool
     # The task, grader and images it was graded with; one task's attempts must share them.
     version: tuple[str, str, str]
+    # The starter it began from; one task's attempts on one stack must share it.
+    starter: str
 
     @property
     def clean(self) -> bool:
@@ -208,6 +212,11 @@ def graded_attempt(row: dict) -> Attempt:
         ("every_page_failed", bool),
         ("requirements", dict),
         ("flaky", list),
+        # The hashes that tell one version of a task, its checks and its app from another.
+        ("case_sha256", str),
+        ("grader_sha256", str),
+        ("starter_sha256", str),
+        ("images", dict),
     ):
         value = row.get(key)
         # bool is an int in Python; a count must not be one.
@@ -229,11 +238,8 @@ def graded_attempt(row: dict) -> Attempt:
         app_started=row["app_started"],
         every_page_failed=row["every_page_failed"],
         token_cap=row.get("cap_fired") in TOKEN_CAPS,
-        version=(
-            str(row.get("case_sha256")),
-            str(row.get("grader_sha256")),
-            json.dumps(row.get("images"), sort_keys=True),
-        ),
+        version=(row["case_sha256"], row["grader_sha256"], json.dumps(row["images"], sort_keys=True)),
+        starter=row["starter_sha256"],
     )
 
 
@@ -269,7 +275,7 @@ def select(
     The design gives an infrastructure failure one rerun, which takes the
     failed attempt's place. So each original attempt is one place in the
     design: it is scored when it, or its rerun, was graded. A rerun that
-    was contaminated, crashed the harness, or that a person reported
+    was contaminated, ended with a harness error, or that a person reported
     missing with `run.py missing`, leaves its place missing. An attempt that has not ended, was
     not graded yet, or still waits for a person's decision stops the
     analysis, because guessing would change the result.
@@ -284,6 +290,10 @@ def select(
         and (not plans or row.get("plan") in plans)
         and (row.get("plan"), row.get("task")) not in leave_out
     ]
+    for plan, task in leave_out:
+        # A mistyped plan or task would leave the rows in and give a wrong report quietly.
+        if not any(row.get("plan") == plan and row.get("task") == task for row in first_round):
+            raise AnalysisError(f"--leave-out {plan}:{task} matches no row")
     by_id: dict[str, dict] = {}
     for row in in_stage:
         if not isinstance(row.get("id"), str) or row["id"] in by_id:
@@ -294,6 +304,8 @@ def select(
             raise AnalysisError(f"Row {row['id']} has not ended (status {row['status']}); finish the batch first")
         if row["graded"] and row.get("status") in INFRASTRUCTURE_STATUSES:
             raise AnalysisError(f"Row {row['id']} ended {row['status']}, an infrastructure failure, but was graded")
+        if row["graded"] and row.get("missing_reason"):
+            raise AnalysisError(f"Row {row['id']} was both graded and reported missing; only one may count")
         by_id[row["id"]] = row
     reruns: dict[str, dict] = {}
     for row in by_id.values():
@@ -326,7 +338,7 @@ def select(
         # The original failed for an infrastructure reason; the rerun takes its place.
         if row["graded"]:
             raise AnalysisError(f"Row {row['id']} was both graded and rerun; only one may count")
-        if row.get("status") in AGENT_CAUSED_STATUSES:
+        if row.get("status") in SCORED_STATUSES:
             raise AnalysisError(f"Row {row['id']} ended {row['status']}, which the design scores, but was rerun")
         counts.reruns["contaminated" if row.get("contaminated") else str(row.get("rerun_reason"))] += 1
         counts.rerun_statuses[str(row.get("status"))] += 1
@@ -337,20 +349,22 @@ def select(
             # The start-event check voided the rerun too: an infrastructure failure by the design.
             counts.missing["contaminated"] += 1
             counts.contaminated += 1
-        elif rerun.get("status") in INFRASTRUCTURE_STATUSES:
+        elif rerun.get("status") in HARNESS_ERRORS:
             # The harness itself failed again, which the design never scores.
             counts.missing[str(rerun["status"])] += 1
-        elif rerun.get("missing_reason"):
+        elif rerun.get("missing_reason") and rerun.get("status") not in SCORED_STATUSES:
             counts.missing[str(rerun["missing_reason"])] += 1
         else:
             scored_attempt(rerun)  # raises with what to decide
     for setting in settings.values():
         for task in setting.tasks:
             versions = {a.version for a in setting.attempts if a.task == task}
-            if len(versions) > 1:
+            # The two stacks start from different starters, so compare those per stack.
+            starters = [{a.starter for a in setting.scored(task, stack)} for stack in STACKS]
+            if len(versions) > 1 or any(len(starter) > 1 for starter in starters):
                 raise AnalysisError(
-                    f"{setting.name}: {task} has attempts graded with different case, grader or image hashes; "
-                    "pick one run with --plan or --leave-out"
+                    f"{setting.name}: {task} has attempts graded with different case, grader, image or "
+                    "starter hashes; pick one run with --plan or --leave-out"
                 )
     return Selection(settings, other_rows, len(first_round) - len(in_stage))
 
@@ -400,8 +414,8 @@ def distribution(values: Sequence[Fraction]) -> dict[str, Any]:
     result: dict[str, Any] = {
         "attempts": len(values),
         "mean": number(mean(values)),
-        # The sample standard deviation, the spread the design's
-        # detectable-difference figure assumes for single attempts.
+        # The sample standard deviation, comparable with the spread the
+        # design's detectable-difference figure assumes for single attempts.
         "standard_deviation": number(statistics.stdev(floats)) if len(floats) > 1 else None,
         "min": number(floats[0]),
         "median": number(statistics.median(floats)),
