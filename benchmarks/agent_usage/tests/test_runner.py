@@ -67,6 +67,7 @@ import json
 import os
 import pathlib
 import socket
+import ssl
 import subprocess
 import sys
 import time
@@ -104,6 +105,13 @@ except OSError:
 for flag in ("--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands", "--tools"):
     check(flag in args, "missing " + flag)
 check(not pathlib.Path("/grader").exists(), "grader visible")
+project = pathlib.Path("/workspace/.claude")
+check(project.is_dir() and not any(project.iterdir()), "project settings directory is not empty")
+try:
+    (project / "settings.json").write_text("{}")
+    problems.append("project settings are writable")
+except OSError:
+    pass
 check(not pathlib.Path("/var/run/docker.sock").exists(), "docker socket visible")
 check(os.environ.get("HTTPS_PROXY") == "http://egress-proxy:3128", "proxy not set")
 check("Time limit:" in sys.stdin.read(), "prompt missing")
@@ -125,9 +133,15 @@ emit(init)
 if model in ("claude-smoke-contaminated", "claude-smoke-timeout"):
     time.sleep(30)
 if model == "claude-smoke-cap":
+    # Like Claude Code, print each response's blocks with the starting usage
+    # and report the growing output count only in raw message_delta events.
     for n in range(2000):
-        emit(usage(n, 40))
-        time.sleep(0.05)
+        start = {"type": "message_start", "message": {"id": "msg_%d" % n, "usage": {"input_tokens": 3}}}
+        emit({"type": "stream_event", "event": start})
+        emit(usage(n, 1))
+        for output in (20, 40):
+            emit({"type": "stream_event", "event": {"type": "message_delta", "usage": {"output_tokens": output}}})
+            time.sleep(0.05)
 if model == "claude-smoke-slow":
     time.sleep(4)
 if model == "claude-smoke-network":
@@ -141,12 +155,57 @@ if model == "claude-smoke-network":
             return "connected"
         except OSError as error:
             return type(error).__name__
+    def tunnel(host, probe):
+        # Open a tunnel to an allowed host through the proxy, then probe it.
+        try:
+            raw = socket.create_connection(("egress-proxy", 3128), timeout=10)
+            raw.sendall(("CONNECT %s:443 HTTP/1.1\\r\\nHost: %s:443\\r\\n\\r\\n" % (host, host)).encode())
+            if not raw.recv(200).startswith(b"HTTP/1.1 200"):
+                return "refused"
+            return probe(raw, host)
+        except OSError as error:
+            return type(error).__name__
+    def split_hello(raw, host):
+        # Send a TLS ClientHello one byte first, so it does not look like TLS.
+        # The proxy must never pass it on untouched to the site.
+        incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+        tls = ssl.create_default_context().wrap_bio(incoming, outgoing, server_hostname=host)
+        try:
+            tls.do_handshake()
+        except ssl.SSLWantReadError:
+            pass
+        hello = outgoing.read()
+        raw.sendall(hello[:1])
+        time.sleep(1)
+        raw.sendall(hello[1:])
+        raw.settimeout(10)
+        while True:
+            data = raw.recv(65536)
+            if not data:
+                return "closed"
+            incoming.write(data)
+            try:
+                tls.do_handshake()
+                return "public-certificate"
+            except ssl.SSLWantReadError:
+                continue
+            except ssl.SSLCertVerificationError:
+                return "proxy-certificate"
+    def absolute_url(raw, host):
+        # Inside the decrypted tunnel, ask for a full URL naming another site.
+        context = ssl.create_default_context(cafile=os.environ["SSL_CERT_FILE"])
+        tls = context.wrap_socket(raw, server_hostname=host)
+        url = "https://raw.githubusercontent.com/python/cpython/main/README.rst"
+        tls.sendall(("GET %s HTTP/1.1\\r\\nHost: %s\\r\\nConnection: close\\r\\n\\r\\n" % (url, host)).encode())
+        return tls.recv(100).split(b"\\r\\n")[0].decode()
     probes = {
         "docs": curl("https://docs.python.org/3/"),
         "github": curl("https://github.com/"),
         "github_without_proxy": curl("--noproxy", "*", "https://github.com/"),
         "host_header": curl("-H", "Host: raw.githubusercontent.com",
                             "https://docs.python.org/citry-dev/citry/main/README.md"),
+        "split_client_hello": tunnel("docs.python.org", split_hello),
+        "absolute_url": tunnel("docs.python.org", absolute_url),
         "direct_ip": direct("1.1.1.1"),
         "host_machine": direct("host.docker.internal"),
     }
@@ -266,9 +325,15 @@ class InputTests(unittest.TestCase):
             self.assertEqual(manifest["agent"], "claude")
             self.assertEqual(manifest["stack"], "citry")
             self.assertEqual((manifest["max_input_tokens"], manifest["max_output_tokens"]), (1000, 100))
-            self.assertEqual(manifest["egress"]["inspect"], ["citry.dev", "docs.python.org"])
+            self.assertEqual(manifest["egress"]["inspect"], list(claude_code.STACK_DOCS["citry"]))
             config = directory / "claude-config"
             self.assertEqual(sorted(path.name for path in config.iterdir()), ["managed-settings.json", "mcp.json"])
+            self.assertEqual(list((directory / "claude-project").iterdir()), [])
+            # A starter's own .claude directory would be hidden, so it is refused.
+            with patch.object(runner.shutil, "copytree") as copy:
+                copy.side_effect = lambda _source, target: (Path(target) / ".claude").mkdir(parents=True)
+                with self.assertRaises(ValueError):
+                    runner.prepare(options)
             self.assertFalse((directory / "workspace/.agents").exists())
             for change in ({"arm": "skill"}, {"model": "sonnet"}, {"effort": "extreme"}, {"max_output_tokens": 0}):
                 with self.subTest(change=change), self.assertRaises(ValueError):
@@ -419,6 +484,7 @@ class ClaudeDockerTests(unittest.TestCase):
             "permissionMode": allowlist["permissionMode"][0],
             "output_style": allowlist["output_style"][0],
             "claude_code_version": allowlist["claude_code_version"][0],
+            "analytics_disabled": True,
         }
         script = (
             FAKE_CLAUDE.replace("__VERSION__", repr(allowlist["claude_code_version"][0]))
@@ -488,7 +554,15 @@ class ClaudeDockerTests(unittest.TestCase):
         )
         audit = json.loads((directory / "container.json").read_text())[0]
         mounts = {mount["Destination"]: mount["RW"] for mount in audit["Mounts"]}
-        self.assertEqual(mounts, {"/workspace": True, claude_code.MANAGED_DIR: False, claude_code.TRUST_DIR: False})
+        self.assertEqual(
+            mounts,
+            {
+                "/workspace": True,
+                claude_code.MANAGED_DIR: False,
+                claude_code.PROJECT_SETTINGS_DIR: False,
+                claude_code.TRUST_DIR: False,
+            },
+        )
         self.assertEqual(list(audit["NetworkSettings"]["Networks"]), ["citry-eval-" + manifest["id"] + "-net"])
         self.assertTrue((directory / "init.json").is_file())
         self.assertIn(claude_code.REDACTED, (directory / "events.jsonl").read_text())
@@ -510,6 +584,11 @@ class ClaudeDockerTests(unittest.TestCase):
         self.assertNotEqual(probes["github"]["exit"], 0)
         self.assertNotEqual(probes["github_without_proxy"]["exit"], 0)
         self.assertEqual(probes["host_header"]["status"], "403")
+        # A split ClientHello must never become a raw pipe to the site, which
+        # would answer with its public certificate. The proxy keeps waiting
+        # for a request it can read, so the probe times out.
+        self.assertIn(probes["split_client_hello"], {"proxy-certificate", "TimeoutError", "closed"})
+        self.assertEqual(probes["absolute_url"], "HTTP/1.1 403 Forbidden")
         self.assertNotEqual(probes["direct_ip"], "connected")
         self.assertNotEqual(probes["host_machine"], "connected")
         hosts = manifest["proxy_hosts"]
@@ -563,26 +642,34 @@ class ClaudeDockerTests(unittest.TestCase):
 
     def test_real_claude_code_starts_clean(self) -> None:
         """
-        Run the pinned Claude Code with a proxy that refuses every host.
+        Run the pinned Claude Code with a proxy that refuses the Anthropic API.
 
         Claude Code prints its start event before its first model request, so
         this checks the real tools, commands and skills against the allowlist
-        while the request itself never leaves the proxy.
+        while the model request never leaves the proxy. Claude Code also
+        downloads a plugin URL at startup; pointing that at an allowed docs
+        host shows that its own HTTPS requests pass through the proxy and
+        trust the proxy's certificate, as web fetches must.
         """
         directory = self.prepare("claude-sonnet-5-5", image=self.base, timeout=25)
         path, manifest = runner.load_run(directory)
-        manifest["egress"] = {"tunnel": [], "inspect": []}
+        manifest["egress"] = {"tunnel": [], "inspect": ["docs.python.org"]}
         runner.write_json(path / "run.json", manifest)
-        manifest = self.run_trial(directory)
+        command = claude_code.command
+        with patch.object(
+            claude_code, "command", lambda *args: [*command(*args), "--plugin-url", "https://docs.python.org/3/"]
+        ):
+            manifest = self.run_trial(directory)
         self.assertIn(manifest["status"], {"timeout", "agent_error"}, manifest.get("start_event_findings"))
         self.assertEqual(manifest["start_event_findings"], [])
         start = json.loads((directory / "init.json").read_text())
         self.assertEqual(start["claude_code_version"], manifest["claude_code_version"])
-        allowed = {
-            host: counts for host, counts in manifest["proxy_hosts"].items() if any("allowed" in key for key in counts)
-        }
-        self.assertEqual(allowed, {})
-        self.assertIn("api.anthropic.com", manifest["proxy_hosts"])
+        hosts = manifest["proxy_hosts"]
+        self.assertEqual(hosts["api.anthropic.com"], {"connect_denied": hosts["api.anthropic.com"]["connect_denied"]})
+        # The proxy decrypted the download, so the TLS handshake with the
+        # proxy's certificate succeeded.
+        self.assertEqual(hosts["docs.python.org"].get("request_allowed"), 1)
+        self.assertEqual(set(hosts), {"api.anthropic.com", "docs.python.org"})
         self.assert_token_absent(directory)
         self.assertFalse(manifest["token_in_workspace"])
         self.assert_cleaned_up(manifest)

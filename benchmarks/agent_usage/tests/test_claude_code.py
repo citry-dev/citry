@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -38,6 +39,7 @@ def init_event(**changes: object) -> dict:
         "apiKeySource": ALLOWLIST["apiKeySource"][0],
         "output_style": ALLOWLIST["output_style"][0],
         "claude_code_version": ALLOWLIST["claude_code_version"][0],
+        "analytics_disabled": True,
         "agents": list(ALLOWLIST["agents"]),
         "skills": list(ALLOWLIST["skills"]),
         "plugins": [],
@@ -123,7 +125,11 @@ class CapTests(unittest.TestCase):
     def test_usage_is_counted_once_per_message(self) -> None:
         stream = monitor(max_input=10_000, max_output=10_000)
         # One API response split into two content-block events repeats its usage.
-        cached = {"input_tokens": 5, "cache_creation_input_tokens": 100, "cache_read_input_tokens": 400}
+        cached: dict[str, Any] = {
+            "input_tokens": 5,
+            "cache_creation_input_tokens": 100,
+            "cache_read_input_tokens": 400,
+        }
         feed(
             stream,
             assistant("msg_1", text="Thinking", output_tokens=3, **cached),
@@ -143,6 +149,29 @@ class CapTests(unittest.TestCase):
         self.assertIsNone(stream.stop_reason)
         feed(stream, assistant("msg_2", input_tokens=1, cache_read_input_tokens=398, output_tokens=1))
         self.assertEqual(stream.stop_reason, "input_tokens")
+
+    def test_output_cap_reads_raw_api_events(self) -> None:
+        # Claude Code prints a response's `assistant` events before the final
+        # output count is known; the raw `message_delta` events carry it.
+        stream = monitor(max_input=1_000_000, max_output=100)
+        start = {"type": "message_start", "message": {"id": "msg_1", "usage": {"input_tokens": 5, "output_tokens": 1}}}
+        feed(
+            stream,
+            {"type": "stream_event", "event": start},
+            assistant("msg_1", text="part", input_tokens=5, output_tokens=1),
+            {"type": "stream_event", "event": {"type": "message_delta", "usage": {"output_tokens": 60}}},
+        )
+        self.assertEqual(stream.usage()["output_tokens"], 60)
+        self.assertIsNone(stream.stop_reason)
+        feed(stream, {"type": "stream_event", "event": {"type": "message_delta", "usage": {"output_tokens": 120}}})
+        self.assertEqual(stream.stop_reason, "output_tokens")
+        self.assertEqual(stream.usage()["api_responses"], 1)
+
+    def test_wrong_workspace_or_telemetry_is_contamination(self) -> None:
+        event = init_event(cwd="/home/agent", analytics_disabled=False)
+        self.assertEqual(
+            claude_code.check_init(event, ALLOWLIST, MODEL), ["cwd: /home/agent", "analytics_disabled: False"]
+        )
 
     def test_output_cap_is_separate(self) -> None:
         stream = monitor(max_input=1_000_000, max_output=100)
@@ -192,6 +221,17 @@ class RecordTests(unittest.TestCase):
             with self.subTest(message=message):
                 self.assertIsNotNone(claude_code.unfinished_statement(message))
                 self.assertFalse(claude_code.finished("completed", success, message))
+        for message in (
+            "No remaining issues.",
+            "Nothing is incomplete; all six tests pass.",
+            "Done, with no outstanding problems.",
+        ):
+            with self.subTest(message=message):
+                self.assertTrue(claude_code.finished("completed", success, message))
+        # A negation in an earlier sentence or clause does not hide a later admission.
+        self.assertFalse(claude_code.finished("completed", success, "No errors. The export is not finished."))
+        self.assertFalse(claude_code.finished("completed", success, "No tests yet; remaining work: the export."))
+        self.assertTrue(claude_code.finished("completed", success, "Built the todo list page."))
         self.assertFalse(claude_code.finished("completed", success, "  "))
         self.assertFalse(claude_code.finished("token_cap", success, "Done."))
         self.assertFalse(claude_code.finished("timeout", success, "Done."))

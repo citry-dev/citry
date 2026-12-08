@@ -39,8 +39,8 @@ ARMS = ("homepage", "llms", "full", "guidance", "skill", "inline", "skill-auto")
 CLAUDE_ARMS = ("homepage", "llms", "full", "guidance", "inline")
 EFFORTS = {"codex": ("low", "medium", "high", "xhigh"), "claude": claude_code.EFFORTS}
 CASES = ("cards", "browser", "events")
-# Every current case is a Citry task. A later change adds a stack setting with
-# its own starters and images; the stack already picks a trial's docs hosts.
+# The stack (the framework a case is written for) picks the documentation hosts
+# a Claude Code trial may reach. Every current case uses Citry.
 CASE_STACKS = {"cards": "citry", "browser": "citry", "events": "citry"}
 # Statuses after which a batch carries on and the attempt is graded.
 SCORED_STATUSES = ("completed", "timeout", "token_cap")
@@ -167,17 +167,27 @@ def agent_code_hash() -> str:
 def check_claude_options(args: argparse.Namespace) -> None:
     """Refuse Claude Code options before anything is written."""
     if args.arm not in CLAUDE_ARMS:
-        raise ValueError(f"Claude Code trials use the arms {', '.join(CLAUDE_ARMS)}")
+        raise ValueError(
+            f"Arm {args.arm!r} installs a Codex skill, which Claude Code trials do not load. "
+            f"Use one of: {', '.join(CLAUDE_ARMS)}"
+        )
     if args.max_input_tokens <= 0 or args.max_output_tokens <= 0:
         raise ValueError("token caps must be positive")
     if not re.fullmatch(r"claude-[a-z0-9.-]+", args.model):
         # The start-event check compares the reported model with this value,
         # and an alias such as "sonnet" would not match the full name.
-        raise ValueError("Pass a full Claude model name, such as claude-sonnet-5-5")
+        raise ValueError(
+            f"{args.model!r} is not a full Claude model name. The start-event check compares it with the "
+            "model Claude Code reports, so an alias such as 'sonnet' fails. Use a name such as claude-sonnet-5-5"
+        )
 
 
 def prepare_claude(args: argparse.Namespace, directory: Path, stack: str) -> dict:
     """Write the trial's Claude Code configuration and return its manifest fields."""
+    if (directory / "workspace/.claude").exists():
+        # The trial hides this directory behind an empty read-only mount.
+        raise ValueError("A Claude Code starter must not contain a .claude directory; put instructions in CLAUDE.md")
+    (directory / "claude-project").mkdir()
     config = directory / "claude-config"
     config.mkdir()
     write_json(config / "managed-settings.json", claude_code.managed_settings(stack))
@@ -605,6 +615,11 @@ def start_proxy(directory: Path, manifest: dict, proxy: str, network: str) -> Pa
         "connection_strategy=lazy",
         "--set",
         "upstream_cert=false",
+        # Without this, a connection whose first bytes do not look like TLS or
+        # HTTP (such as a ClientHello split after one byte) would be passed on
+        # untouched, past every check in the add-on.
+        "--set",
+        "rawtcp=false",
         "--set",
         "termlog_verbosity=warn",
         "--set",
@@ -625,7 +640,9 @@ def start_proxy(directory: Path, manifest: dict, proxy: str, network: str) -> Pa
     deadline = time.monotonic() + 60
     while not certificate.is_file():
         if time.monotonic() > deadline:
-            raise ValueError("The egress proxy did not start; see its container logs")
+            raise ValueError(
+                "The egress proxy did not start within 60 seconds; see proxy/stdout.log in the run directory"
+            )
         time.sleep(0.2)
     return certificate
 
@@ -691,6 +708,8 @@ def run_claude(args: argparse.Namespace, directory: Path, manifest: dict) -> Non
         raise ValueError("The prepared Claude Code settings changed; prepare a fresh run")
     if agent_code_hash() != manifest["agent_code_sha256"]:
         raise ValueError("The Claude Code harness changed since preparation; prepare a fresh run")
+    if any((directory / "claude-project").iterdir()):
+        raise ValueError("The prepared empty project settings directory has files; prepare a fresh run")
     # Reading the token first keeps a missing login from creating containers.
     token = claude_code.read_token(getattr(args, "token_file", None) or claude_code.default_token_file())
     secrets = (token,)
@@ -718,6 +737,7 @@ def run_claude(args: argparse.Namespace, directory: Path, manifest: dict) -> Non
             network,
             *bind(directory / "workspace", "/workspace"),
             *bind(directory / "claude-config", claude_code.MANAGED_DIR, readonly=True),
+            *bind(directory / "claude-project", claude_code.PROJECT_SETTINGS_DIR, readonly=True),
             *bind(directory / "trust", claude_code.TRUST_DIR, readonly=True),
             *environment,
             "-w",
@@ -731,7 +751,10 @@ def run_claude(args: argparse.Namespace, directory: Path, manifest: dict) -> Non
         record_setup(name, directory)
         version = docker("exec", name, "claude", "--version", capture=True).stdout.split()[0]
         if version != allowlist["claude_code_version"][0]:
-            raise ValueError(f"The image has Claude Code {version}; the start-event allowlist is for another version")
+            raise ValueError(
+                f"The image has Claude Code {version}, but claude_allowlist.json is for "
+                f"{allowlist['claude_code_version'][0]}. Rebuild the image, or update the allowlist (see the README)"
+            )
         command = [DOCKER, "exec", "-i", "-e", claude_code.TOKEN_VARIABLE, name]
         command += claude_code.command(manifest["model"], manifest["effort"])
         manifest.update(status="running", started_at=stamp(), command=command, claude_code_version=version)
@@ -744,16 +767,22 @@ def run_claude(args: argparse.Namespace, directory: Path, manifest: dict) -> Non
             model=manifest["model"],
             secrets=secrets,
         )
+        if STOP.is_set():
+            # Ctrl-C arrived during setup; do not start a model call.
+            raise KeyboardInterrupt
         started = time.monotonic()
         timer_started = True
         # Only the docker client sees the token, as an environment variable
-        # that `-e NAME` forwards into the one process that needs it.
+        # that `-e NAME` forwards into the one process that needs it. A new
+        # session keeps Ctrl-C from reaching the client directly, so the
+        # harness stops the container itself and records `interrupted`.
         process = subprocess.Popen(
             command,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             env=os.environ | {claude_code.TOKEN_VARIABLE: token},
+            start_new_session=True,
         )
         readers = [
             threading.Thread(target=pump, args=(process.stdout, directory / "events.jsonl", monitor.feed)),
@@ -801,12 +830,15 @@ def run_claude(args: argparse.Namespace, directory: Path, manifest: dict) -> Non
         manifest.update(
             elapsed_seconds=round(time.monotonic() - started, 3), finished_at=stamp(), exit_code=process.returncode
         )
+        if status is None and STOP.is_set():
+            status = "interrupted"
         if status is None:
             status = "completed" if process.returncode == 0 else "agent_error"
             if status == "completed" and monitor.result is None:
                 status = "incomplete"
-        # The transcript decides these two, whichever moment the harness saw
-        # them, so a cap reached on the last message still counts.
+        # The transcript decides a token cap and contamination, even when the
+        # harness saw them only after the container ended on its own, so a cap
+        # reached on the last message still counts.
         if monitor.stop_reason in {"input_tokens", "output_tokens"} and status != "interrupted":
             status = "token_cap"
         if monitor.findings:
@@ -835,14 +867,19 @@ def run_claude(args: argparse.Namespace, directory: Path, manifest: dict) -> Non
             finished=claude_code.finished(status, monitor.result, final_message),
             unfinished_statement=claude_code.unfinished_statement(final_message),
         )
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, ValueError) as error:
+    except Exception as error:
+        # Any failure, including an unexpected one, leaves a final status
+        # rather than "prepared" or "running".
         manifest["status"] = "harness_error" if timer_started else "preflight_error"
+        if STOP.is_set():
+            # Ctrl-C in a parallel batch also stops the setup's docker calls.
+            manifest["status"] = "interrupted"
         # Do not serialize exception output: authentication diagnostics can be sensitive.
         manifest["error"] = f"{type(error).__name__}: inspect local Docker state"
         raise
     except KeyboardInterrupt:
         # A half-prepared attempt cannot start again; prepare a fresh one.
-        manifest["status"] = "interrupted" if timer_started else "preflight_error"
+        manifest["status"] = "interrupted"
         raise
     finally:
         try:
@@ -1028,7 +1065,10 @@ def execute(args: argparse.Namespace) -> None:
     # Codex refreshes its login after each trial and copies it back, which
     # parallel trials would overwrite. Claude Code's long-lived token is only read.
     if any(load_run(option.directory)[1]["agent"] != "claude" for option in options):
-        raise ValueError("Only Claude Code trials run in parallel")
+        raise ValueError(
+            "Codex refreshes its login after each trial, so parallel Codex trials would overwrite each other. "
+            "Run this plan without --parallel"
+        )
     execute_parallel(options, parallel)
 
 
@@ -1053,7 +1093,12 @@ def execute_parallel(options: list[argparse.Namespace], parallel: int) -> None:
         if manifest["status"] not in SCORED_STATUSES:
             halted.append(f"{manifest['id']}: {manifest['status']}")
             return
-        grade(option)
+        try:
+            grade(option)
+        except Exception:
+            # A grading failure stops new attempts, as in a one-at-a-time batch.
+            halted.append(f"{manifest['id']}: grading failed")
+            raise
 
     errors = []
     with ThreadPoolExecutor(max_workers=parallel) as pool:
@@ -1062,7 +1107,7 @@ def execute_parallel(options: list[argparse.Namespace], parallel: int) -> None:
             for future in as_completed(futures):
                 try:
                     future.result()
-                except (ValueError, OSError, subprocess.CalledProcessError) as error:
+                except Exception as error:  # noqa: BLE001 - reported after the pool stops
                     errors.append(error)
         except KeyboardInterrupt:
             # Each running attempt sees this, stops its container and records

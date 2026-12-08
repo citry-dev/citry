@@ -1,6 +1,7 @@
 """
 Let a trial reach only listed hosts, and log every request it makes.
 
+This is the trial's egress proxy: the one path for its outgoing traffic.
 A trial container sits on a Docker network with no route to the internet. The
 proxy container is the only one on that network that can also reach the
 internet, so every connection a trial makes to the outside passes through
@@ -8,8 +9,8 @@ this mitmproxy add-on. It sorts each allowed host into one of two groups:
 
 - **Tunnel hosts** (the Anthropic API). The proxy passes the encrypted bytes
   through untouched, so it never sees the login token Claude Code sends.
-  These hosts refuse requests meant for other sites, which was checked when
-  the list was made.
+  These hosts refuse requests meant for other sites (checked by hand against
+  api.anthropic.com when this list was written).
 - **Inspected hosts** (documentation sites). The proxy decrypts the traffic
   with a certificate authority it creates for this one trial, and lets a
   request through only when its TLS server name, its ``Host`` header and the
@@ -39,7 +40,7 @@ if TYPE_CHECKING:
     from mitmproxy.tls import ClientHelloData
 
 HTTPS_PORT = 443
-BLOCKED_BODY = b"Blocked by the benchmark egress proxy.\n"
+BLOCKED_BODY = b"Blocked by the egress proxy.\n"
 
 
 def normalize(host: str | None) -> str:
@@ -48,7 +49,7 @@ def normalize(host: str | None) -> str:
 
 
 def host_of(authority: str | None) -> str:
-    """Drop a port from a ``Host`` header value, keeping IPv6 brackets apart."""
+    """Drop the port from a ``Host`` header value. An IPv6 address keeps its brackets."""
     value = normalize(authority)
     if value.startswith("["):
         return value.split("]", 1)[0] + "]"
@@ -124,6 +125,9 @@ class Egress:
         connected = normalize(address[0]) if address else ""
         sni = normalize(flow.client_conn.sni)
         header = host_of(flow.request.host_header)
+        # An HTTP/1 request line may carry a full URL. The proxy forwards that
+        # URL as written, so its host must agree with the others too.
+        authority = flow.request.authority
         reason = None
         if flow.request.scheme != "https":
             # Plain HTTP is not needed: every allowed host serves HTTPS.
@@ -134,12 +138,15 @@ class Egress:
             reason = "tls-name-mismatch"
         elif header != connected or normalize(flow.request.host) != connected:
             reason = "host-header-mismatch"
+        elif authority and host_of(authority) != connected:
+            reason = "authority-mismatch"
         record: dict[str, object] = {
             "event": "request",
             "method": flow.request.method,
             "host": connected,
             "sni": sni,
             "host_header": header,
+            "authority": authority[:300],
             "url": flow.request.pretty_url[:2000],
         }
         if reason is not None:
@@ -150,6 +157,7 @@ class Egress:
         flow.metadata["egress_record"] = record
 
     def response(self, flow: http.HTTPFlow) -> None:
+        # The record is written once the status and size are known.
         record = flow.metadata.get("egress_record")
         if record is None or flow.metadata.get("egress_logged"):
             return
@@ -158,6 +166,7 @@ class Egress:
         self.write({**record, "decision": "allowed", "status": status, "bytes": length})
 
     def error(self, flow: http.HTTPFlow) -> None:
+        # The request passed the checks; the connection to the site then failed.
         record = flow.metadata.get("egress_record")
         if record is not None:
             self.write({**record, "decision": "allowed", "error": str(flow.error)[:300]})

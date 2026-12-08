@@ -6,7 +6,7 @@ specific to Claude Code and can be tested without Docker or a model:
 
 - the settings, MCP configuration, command line and environment a trial
   starts Claude Code with;
-- the check of Claude Code's first ``system``/``init`` event against an
+- the check of each ``system``/``init`` event Claude Code prints against an
   allowlist (the "start-event check"), which marks an attempt contaminated
   when the account or the image brings in anything the benchmark did not
   choose;
@@ -28,15 +28,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 ALLOWLIST = ROOT / "claude_allowlist.json"
 
-# Documentation hosts each stack's trial may reach. The per-stack starters
-# arrive in a later change; until then every existing case is a Citry case.
+# Documentation hosts a trial may reach, per stack (the framework a case is
+# written for). Every current case uses the Citry stack.
 STACK_DOCS: dict[str, tuple[str, ...]] = {
-    "citry": ("citry.dev", "docs.python.org"),
+    "citry": ("citry.dev", "vuejs.org", "docs.python.org"),
     "django": (
         "docs.djangoproject.com",
         "htmx.org",
         "alpinejs.dev",
         "django-htmx.readthedocs.io",
+        "django-filter.readthedocs.io",
         "docs.python.org",
     ),
 }
@@ -53,6 +54,10 @@ PROXY_URL = f"http://{PROXY_ALIAS}:{PROXY_PORT}"
 # settings from this exact directory on Linux, and the agent cannot edit a
 # read-only mount, so these settings hold for the whole attempt.
 MANAGED_DIR = "/etc/claude-code"
+# The workspace's own settings directory. The trial mounts an empty read-only
+# directory here, so neither a starter nor the agent can add project settings,
+# whose `env` block could point Claude Code at another API address.
+PROJECT_SETTINGS_DIR = "/workspace/.claude"
 TRUST_DIR = "/etc/agent-eval-trust"
 # A fresh directory on the trial's in-memory home, so no host configuration
 # exists and nothing outlives the container.
@@ -92,7 +97,7 @@ BUILTIN_PLUGINS: tuple[str, ...] = (
 
 EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
 
-# Token caps proposed in the benchmark plan; each run records the values it used.
+# Default token caps; each run records the values it used.
 DEFAULT_MAX_INPUT_TOKENS = 12_000_000
 DEFAULT_MAX_OUTPUT_TOKENS = 150_000
 
@@ -166,6 +171,10 @@ def command(model: str, effort: str) -> list[str]:
         "--output-format",
         "stream-json",
         "--verbose",
+        # The raw API events carry each response's usage as it grows; the
+        # `assistant` events are printed before the response's final output
+        # count is known, so the output cap needs these.
+        "--include-partial-messages",
         "--model",
         model,
         "--effort",
@@ -179,8 +188,9 @@ def command(model: str, effort: str) -> list[str]:
         "--strict-mcp-config",
         "--mcp-config",
         f"{MANAGED_DIR}/mcp.json",
-        # "project" loads the starter's CLAUDE.md; it also loads the
-        # workspace's .claude/settings.json, whose rules, hooks and MCP
+        # "project" lets Claude Code read a CLAUDE.md in the workspace (the
+        # per-stack starters will ship one). It also loads the workspace's
+        # .claude/settings.json, whose permission rules, hooks and MCP
         # servers the managed settings make Claude Code ignore.
         "--setting-sources",
         "project",
@@ -237,7 +247,7 @@ def store_token(path: Path, token: str, *, repository: Path) -> None:
         raise ValueError("Paste exactly the token that `claude setup-token` printed")
     path = path.expanduser().absolute()
     if path.resolve().is_relative_to(repository.resolve()):
-        raise ValueError("Keep the token file outside the repository")
+        raise ValueError("Keep the token file outside the repository, so it cannot be committed")
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     temporary = path.with_name(path.name + ".tmp")
     temporary.unlink(missing_ok=True)
@@ -255,10 +265,10 @@ def read_token(path: Path) -> str:
         raise ValueError(f"No Claude login token at {path}; run `python run.py login --agent claude`")
     mode = stat.S_IMODE(path.stat().st_mode)
     if mode & 0o077:
-        raise ValueError(f"The token file must have mode 600, not {mode:o}: {path}")
+        raise ValueError(f"The token file must have mode 600, not {mode:o}; run `chmod 600 {path}`")
     token = path.read_text().strip()
     if not token:
-        raise ValueError(f"The token file is empty: {path}")
+        raise ValueError(f"The token file {path} is empty; run `python run.py login --agent claude` again")
     return token
 
 
@@ -275,6 +285,9 @@ def redact(text: str, secrets: tuple[str, ...]) -> str:
 # Fields of the init event that list what the session can use. Every name in
 # them must be on the allowlist.
 LISTED_FIELDS = ("tools", "mcp_servers", "slash_commands", "terminal_slash_commands", "skills", "plugins", "agents")
+# Fields that must hold exactly this value: the session works in the trial's
+# workspace, and telemetry is off.
+REQUIRED_VALUES: dict[str, object] = {"cwd": "/workspace", "analytics_disabled": True}
 # Fields with one value that must be one of the allowed values.
 SINGLE_FIELDS = ("apiKeySource", "permissionMode", "output_style", "claude_code_version")
 
@@ -326,33 +339,52 @@ def check_init(event: dict, allowlist: dict[str, list[str]], model: str) -> list
             findings.append(f"{key}: {value}")
     if event.get("model") != model:
         findings.append(f"model: {event.get('model')}")
+    for key, expected in REQUIRED_VALUES.items():
+        if event.get(key) != expected:
+            findings.append(f"{key}: {event.get(key)}")
     return findings
 
 
 # --- Finished rule ------------------------------------------------------------
 
-# A final message that says work is left undone. The list is fixed before the
-# pilot and not tuned to results; it errs toward calling an attempt unfinished.
+# A final message that says work is left undone. The list is fixed in advance
+# and not tuned to results; it errs toward calling an attempt unfinished.
 UNFINISHED_PATTERNS: tuple[str, ...] = (
     r"\bnot (?:yet )?(?:finished|completed?|implemented|working)\b",
     r"n't (?:yet )?(?:finished|completed?|implemented|working)\b",
     r"\b(?:unfinished|incomplete)\b",
     r"\bpartially (?:done|implemented|complete|completed|working)\b",
-    r"\b(?:remaining|outstanding) (?:work|tasks?|items?|steps?|issues?)\b",
+    r"\b(?:remaining|outstanding) (?:work|tasks?|items?|steps?|issues?|problems?)\b",
     r"\bstill (?:need|needs) to\b",
     r"\b(?:ran|run|running) out of (?:time|budget|tokens)\b",
     r"\b(?:could not|couldn't|was unable to|were unable to|unable to) (?:finish|complete)\b",
     r"\b(?:did not|didn't) (?:get to|finish|complete)\b",
-    r"\bTODO\b",
+    # Upper case only, so "the todo list page" is not a match.
+    r"(?-i:\bTODO\b)",
 )
+# A match right after one of these words says the opposite ("No remaining
+# issues", "Nothing is incomplete"), which a clean report often says because
+# the common prompt asks the agent to report remaining problems.
+NEGATIONS = frozenset({"no", "nothing", "none", "zero", "without"})
+# How many words before a match the negation check looks at.
+NEGATION_WINDOW = 3
+
+
+def negated(text: str, start: int) -> bool:
+    """Say whether a negation word closely precedes position `start` in its sentence."""
+    # Clauses end at punctuation too, so the "no" in "no tests yet; remaining
+    # work: X" does not reach into the next clause.
+    sentence = re.split(r"[.!?;:,\n]", text[:start])[-1]
+    words = re.findall(r"[a-z']+", sentence.lower())[-NEGATION_WINDOW:]
+    return any(word in NEGATIONS for word in words)
 
 
 def unfinished_statement(text: str) -> str | None:
     """Return the first phrase of the final message that admits unfinished work."""
     for pattern in UNFINISHED_PATTERNS:
-        match = re.search(pattern, text, flags=re.IGNORECASE)
-        if match:
-            return match.group(0)
+        for match in re.finditer(pattern, text, flags=re.IGNORECASE):
+            if not negated(text, match.start()):
+                return match.group(0)
     return None
 
 
@@ -403,6 +435,7 @@ class StreamMonitor:
     malformed_lines: int = 0
     tool_uses: dict[str, int] = field(default_factory=dict)
     missing_tools: list[str] = field(default_factory=list)
+    current_message: str | None = None
     stop_reason: str | None = None
 
     def feed(self, line: str) -> str:
@@ -435,22 +468,46 @@ class StreamMonitor:
                 self.stop_reason = "contaminated"
         elif kind == "assistant":
             self.read_assistant(event.get("message"))
+        elif kind == "stream_event":
+            self.read_stream_event(event.get("event"))
         elif kind == "result":
             self.result = event
             if isinstance(event.get("result"), str):
                 self.last_text = event["result"]
 
+    def keep_usage(self, identifier: str, usage: object) -> None:
+        """Keep the largest value seen for each usage field of one response."""
+        if not isinstance(usage, dict):
+            return
+        kept = self.messages.setdefault(identifier, {})
+        for key in USAGE_KEYS:
+            value = usage.get(key)
+            if isinstance(value, int) and value > kept.get(key, 0):
+                kept[key] = value
+
+    def read_stream_event(self, event: object) -> None:
+        """
+        Read the usage in a raw API event.
+
+        `message_start` names the response and holds its input counts; each
+        later `message_delta` holds the output count so far. Sub-agents are
+        turned off, so responses stream one at a time.
+        """
+        if not isinstance(event, dict):
+            return
+        if event.get("type") == "message_start" and isinstance(event.get("message"), dict):
+            message = event["message"]
+            self.current_message = str(message.get("id") or f"anonymous-{len(self.messages)}")
+            self.keep_usage(self.current_message, message.get("usage"))
+        elif event.get("type") == "message_delta" and self.current_message is not None:
+            self.keep_usage(self.current_message, event.get("usage"))
+        self.check_caps()
+
     def read_assistant(self, message: object) -> None:
         if not isinstance(message, dict):
             return
         identifier = str(message.get("id") or f"anonymous-{len(self.messages)}")
-        usage = message.get("usage")
-        if isinstance(usage, dict):
-            kept = self.messages.setdefault(identifier, {})
-            for key in USAGE_KEYS:
-                value = usage.get(key)
-                if isinstance(value, int) and value > kept.get(key, 0):
-                    kept[key] = value
+        self.keep_usage(identifier, message.get("usage"))
         content = message.get("content")
         for block in content if isinstance(content, list) else []:
             if not isinstance(block, dict):
@@ -464,7 +521,7 @@ class StreamMonitor:
 
     def usage(self) -> dict[str, int]:
         totals = {key: sum(message.get(key, 0) for message in self.messages.values()) for key in USAGE_KEYS}
-        # "Input" for the cap counts cached input too, as the plan defines it.
+        # The input cap counts cached input too, so it limits the total prompt size.
         totals["input_including_cached"] = (
             totals["input_tokens"] + totals["cache_creation_input_tokens"] + totals["cache_read_input_tokens"]
         )

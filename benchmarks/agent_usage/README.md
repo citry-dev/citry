@@ -6,7 +6,7 @@ application task in a fresh Docker container. The application directory is a
 host volume, so its files remain available after the agent exits. The host
 records the prompt, timing, events, and grades. Claude Code trials also run
 behind their own network filter, with token caps and a check of what Claude
-Code loaded; see [Run Claude Code](#run-claude-code).
+Code loaded at startup; see [Run Claude Code](#run-claude-code).
 
 The [September 2026 public record](results/2026-09-agent-docs/README.md)
 contains 40 completed runs, their exact prompts, selected measurements and
@@ -16,12 +16,16 @@ across three tasks and two models, with the limits of that comparison.
 The agent image contains public packages and tools. Its build context is only
 [`image/`](image/), with an explicit file allowlist. Citry's checkout,
 contributor instructions, reference solutions, other trials, and graders are
-absent from the agent container. Only the trial's `workspace/` is bind-mounted.
-The selected skill is copied there for the two skill conditions.
+absent from the agent container. Only the trial's `workspace/` is writable.
+The selected skill is copied there for the two skill conditions. A Claude Code
+trial also gets two read-only mounts, described under
+[Settings each trial gets](#settings-each-trial-gets).
 
 ## Build and verify
 
-Requirements: Docker with a running Linux engine and host Python 3.10.0 or later.
+Requirements: Docker with a running Linux engine and host Python 3.10.0 or
+later. Claude Code trials also need a Claude subscription, and Claude Code on
+your own machine to create the login token.
 The image contains Python 3.12.14, Node 22.23.4, Codex CLI 0.153.4, Claude Code
 2.1.327, Citry 0.4.6, FastAPI, pytest, and Playwright with Chromium. The
 complete Python dependency closure is pinned in
@@ -42,17 +46,18 @@ the actual container mounts, login-before-timing order, timeout cleanup,
 positive reference solutions, and failing unfinished submissions. It also
 checks that submission files cannot replace pytest or load their own pytest
 configuration. For Claude Code it checks the network filter, the token caps,
-the start-event check, the transcript records and parallel runs (see
+the check of what Claude Code loads at startup, the transcript records and
+parallel runs (see
 [What `verify` proves](#what-verify-proves)); the network check needs
 internet access. Docker checks run on demand, keeping image builds and
 browser startup out of ordinary repository checks.
 
-## Authenticate before starting the stopwatch
+## Log in to Codex
 
-This section is about Codex; Claude Code logs in with a token instead (see
-[Log in with a subscription token](#log-in-with-a-subscription-token)).
-The default Codex login uses a device code. Open the displayed URL in your browser
-and complete login before preparing or running trials:
+Log in before preparing or running trials, so login never counts toward a
+trial's time. The default Codex login uses a device code. Open the displayed
+URL in your browser and complete login. Claude Code logs in with a token
+instead; see [Log in to Claude Code](#log-in-to-claude-code).
 
 ```sh
 python run.py login
@@ -96,9 +101,9 @@ Device login may need enabling in account settings. See the official
 The harness does not authenticate or start a model call during build,
 verification, or preparation.
 
-## Run one trial
+## Run one Codex trial
 
-This section runs Codex, the default agent. Choose an available model explicitly. Its identifier is passed unchanged to
+Codex is the default agent. Choose an available model explicitly. Its identifier is passed unchanged to
 Codex; the harness does not select a model based on your personal profile.
 
 ```sh
@@ -136,17 +141,16 @@ in every trial to keep execution conditions consistent.
 
 ## Run Claude Code
 
-Claude Code runs headless (`claude --print` with stream-json output) inside
-the same trial image. Its version is pinned in
-[`image/Dockerfile`](image/Dockerfile). Each attempt starts with nothing from
-your own Claude Code setup, reaches the network only through a filter, and
-stops at a time or token cap. No step below calls a model until you run
-`run` or `execute`.
+Claude Code runs headless (`claude --print`), printing one JSON event per
+line (its stream-json format), inside the same trial image. Its version is
+pinned in [`image/Dockerfile`](image/Dockerfile). Each trial starts with
+nothing from your own Claude Code setup, reaches the network only through a
+filter, and stops at a time or token cap. No step below calls a model until
+you run `python run.py run` or `python run.py execute`.
 
-### Log in with a subscription token
+### Log in to Claude Code
 
-Create a long-lived token on your own machine, then give it to the harness
-on standard input:
+Create a long-lived token on your own machine, then paste it into `login`:
 
 ```sh
 claude setup-token
@@ -155,20 +159,21 @@ python run.py login --agent claude
 
 `login` asks for the token without echoing it, or reads it from a pipe. It
 saves the token to `~/.config/citry-agent-eval/claude-oauth-token` with mode
-600, or under `$XDG_CONFIG_HOME` when that is set (`--token-file` picks
-another path outside this repository). Every
-trial reads that file and refuses one that other users can read.
+600, or under `$XDG_CONFIG_HOME` when that is set. `--token-file` picks
+another path outside this repository; pass the same `--token-file` to `run`
+and `execute`. A trial stops before creating any container when the file is
+missing, empty, or readable by other users.
 
 The token reaches a trial only as the `CLAUDE_CODE_OAUTH_TOKEN` variable of
 the one `claude` process: the harness puts it in the Docker client's
 environment and passes `docker exec -e CLAUDE_CODE_OAUTH_TOKEN`, so it is
-not in any command line, record, or `docker inspect` output. The command
-also removes `ANTHROPIC_API_KEY` and the other API-key and provider
-variables, because Claude Code would use an API key in preference to the
+not in any command line, record, or `docker inspect` output. The `claude`
+command also runs with `ANTHROPIC_API_KEY` and the other API-key and
+provider variables removed, because Claude Code prefers an API key over the
 login. The token does not refresh, so it is never written back, and
-parallel attempts can share it.
+parallel trials can share it.
 
-### Prepare and run an attempt
+### Run a Claude Code trial
 
 ```sh
 python run.py prepare --agent claude --case cards --arm llms \
@@ -177,110 +182,43 @@ python run.py run runs/cards-llms-RUN_ID
 python run.py grade runs/cards-llms-RUN_ID
 ```
 
-Pass a full model name, not an alias such as `sonnet`: the start-event
-check compares it with the model Claude Code reports. `--effort` takes
-`low`, `medium`, `high`, `xhigh` or `max`. The `skill` and `skill-auto` arms
-install a Codex skill directory, so Claude Code attempts use the other arms.
+`run` starts real model calls. They count against your subscription's usage
+limits, up to the token caps below.
+
+`prepare` refuses three kinds of options:
+
+- A model alias such as `sonnet`. The check of what Claude Code loaded
+  compares the model it reports with this value, so pass a full name.
+- An effort outside `low`, `medium`, `high`, `xhigh` and `max`.
+- The `skill` and `skill-auto` arms, which install a Codex skill directory
+  that Claude Code trials do not load.
 
 `plan` takes the same options. `execute --parallel N` runs up to N Claude
-Code attempts at once (the default is 1). Each attempt uses 2 CPUs and 4 GB
-of memory, so choose N for your machine. Codex trials always run one at a
-time, because Codex refreshes its login after each trial.
+Code trials at once (the default is 1). Each trial uses 2 CPUs and 4 GB of
+memory, plus 1 CPU and 512 MB for its proxy, so choose N for your machine.
+`--parallel` refuses a plan with Codex trials, because Codex refreshes its
+login after each trial and parallel trials would overwrite it.
 
-### What each attempt starts with
+A trial ends with one of these statuses:
 
-| Setting | Value |
-|---|---|
-| Configuration directory | A new `CLAUDE_CONFIG_DIR` in the container's in-memory home; nothing from your `~/.claude` |
-| Settings | A managed settings file written by the harness, mounted read-only at `/etc/claude-code/` |
-| Tools | `Bash`, `Edit`, `Glob`, `Grep`, `NotebookEdit`, `Read`, `WebFetch`, `Write` (`--tools`) |
-| Removed tools | The sub-agent tool (`Agent`, also called `Task`) and `WebSearch`, also denied by name |
-| Permissions | `dontAsk`: any tool call no allow rule names is refused |
-| WebFetch | Allowed only for the stack's documentation hosts |
-| MCP servers | None: `--strict-mcp-config` with an empty configuration; claude.ai connectors off |
-| Plugins and skills | None: built-in plugins switched off, `--disable-slash-commands`, account skill and plugin sync off |
-| Memory and history | Auto memory off; `--no-session-persistence` |
-| Hooks | Off; rules, hooks and MCP servers from any other settings file are ignored |
-| Telemetry | Telemetry, error reporting, auto-update and other non-essential traffic off |
-
-`--setting-sources project` is needed so Claude Code reads the starter's
-`CLAUDE.md`. It also reads a `.claude/settings.json` in the workspace, but
-the managed settings make Claude Code ignore that file's permission rules,
-hooks and MCP servers.
-
-### Network
-
-The trial container joins a Docker network created for that attempt with
-no route to the internet, no outside DNS and no access to the host. A proxy
-container on the same network (mitmproxy 12.3.1 with
-[`proxy/egress_addon.py`](proxy/egress_addon.py)) is its only way out. The
-proxy allows:
-
-| Host | How |
-|---|---|
-| `api.anthropic.com` | Passed through still encrypted, so the proxy never sees the token |
-| Citry stack: `citry.dev`, `docs.python.org` | Decrypted and checked per request |
-| Django stack: `docs.djangoproject.com`, `htmx.org`, `alpinejs.dev`, `django-htmx.readthedocs.io`, `docs.python.org` | Decrypted and checked per request |
-
-Every current case is a Citry case. The proxy decrypts documentation
-traffic because `docs.python.org` and `docs.djangoproject.com` share a
-content delivery network with `raw.githubusercontent.com`, and that network
-picks the site from the `Host` header: a request to an allowed name with
-`Host: raw.githubusercontent.com` would otherwise read GitHub. The proxy
-creates a certificate authority for each attempt, the trial trusts it
-through `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and similar variables, and
-the proxy refuses any request whose TLS server name or `Host` header is not
-the host the client connected to. Plain HTTP and ports other than 443 are
-refused. `api.anthropic.com` refuses requests for other sites, which is why
-it can stay encrypted. The proxy logs every decision, with the full URL for
-decrypted requests, to `proxy/proxy.jsonl`.
-
-Which layer covers what:
-
-| Traffic | Allowed by | Everything else stopped by |
+| Status | Meaning | `execute` grades it |
 |---|---|---|
-| Model calls | Proxy tunnel to `api.anthropic.com` | Proxy |
-| WebFetch | Allow rules `WebFetch(domain:HOST)`; the fetch runs in the container and goes through the proxy | Claude Code permissions, then the proxy |
-| Commands the agent runs (`curl`, `pip`, `git`, `npm`) | Proxy only | Proxy and the network with no route |
-| WebSearch | Nothing: removed and denied | Claude Code tool list; it runs on Anthropic's servers, where no container filter could reach it |
-| claude.ai connectors and synced skills | Nothing | Settings and variables, then the start-event check |
+| `completed` | Claude Code ended on its own and printed a final `result` event | Yes |
+| `timeout` | The time cap stopped it | Yes |
+| `token_cap` | A token cap stopped it | Yes |
+| `contaminated` | The [start-event check](#start-event-check) found something not on the allowlist | No |
+| `incomplete` | Claude Code ended without a `result` event | No, the batch stops |
+| `agent_error` | Claude Code exited with an error, for example at a usage limit | No, the batch stops |
+| `interrupted` | You pressed Ctrl-C | No, the batch stops |
+| `preflight_error`, `harness_error` | Docker or the harness failed | No, the batch stops |
 
-According to its code, Claude Code 2.1.327 fetches WebFetch pages from the
-machine it runs on and then sends the text to a small model for a summary,
-so the proxy log shows each documentation host it reads. The first real
-attempt confirms this in its proxy log. The harness turns off WebFetch's
-preflight, which would otherwise send each domain to `api.anthropic.com`
-for a safety check.
+### Time and token caps
 
-### Start-event check
+The time cap (`--timeout`, 900 seconds by default) starts right before
+`docker exec` launches Claude Code, after the proxy, certificates and Git
+setup are ready. `elapsed_seconds` ends after the container is removed.
 
-The first event Claude Code prints is a `system` `init` event listing the
-session's tools, MCP servers, slash commands, skills, plugins, agents and
-model. The harness compares every init event with
-[`claude_allowlist.json`](claude_allowlist.json) as it arrives. Any name
-that is not on the list, another model, a login other than the token
-(`apiKeySource` other than `none`), or another Claude Code version marks the
-attempt `contaminated`: the harness stops it at once, keeps its records,
-reports the findings in `start_event_findings`, and refuses to grade it.
-An attempt that ends without an init event is also contaminated. A batch
-stops after a contaminated attempt, because the cause usually affects every
-attempt.
-
-A chosen tool that does not load is not contamination, but changes what the
-agent can do, so the record lists it in `start_event_missing_tools`. Claude
-Code turns WebFetch on only after it reads the account's policy from
-`api.anthropic.com`, so WebFetch is missing when that request fails.
-
-The allowlist was written by running the pinned Claude Code in the trial
-image with a fake token and a proxy that refuses every host, and copying
-what its init event listed. The five agents it lists are built in; with the
-sub-agent tool removed, none can run. When you change the pinned version,
-repeat that and update the file; `verify` runs the same check.
-
-### Caps
-
-Each attempt has a wall-clock cap (`--timeout`, 900 seconds by default) and
-two token caps read from the stream as it arrives:
+Two token caps are read from the stream as each event arrives:
 
 - `--max-input-tokens` (12,000,000 by default) counts input including cached
   input: `input_tokens + cache_creation_input_tokens +
@@ -288,7 +226,11 @@ two token caps read from the stream as it arrives:
 - `--max-output-tokens` (150,000 by default) counts `output_tokens`.
 
 Claude Code prints one `assistant` event per content block and repeats the
-response's usage on each, so the harness counts each message id once. When
+response's usage on each, so the harness counts each message id once. It
+prints those events before the response's final output count is known, so
+the harness also passes `--include-partial-messages` and reads the output
+count from the raw `message_delta` events; the transcript holds these
+events too and is several times larger. When
 a cap is reached, the harness stops the container and records the status
 (`timeout` or `token_cap`) and `cap_fired` (`time`, `input_tokens` or
 `output_tokens`). The check runs after each event, so the totals can pass a
@@ -297,80 +239,224 @@ reached. Calls Claude Code makes on the side, such as WebFetch summaries,
 are not in the stream, so the caps do not count them. The final `result`
 event reports usage per model, which the record keeps as `model_usage`.
 
-### Finished rule
+### What counts as finished
 
-`finished` is true only when all of these hold:
+`finished` records whether the agent itself said it completed the task,
+separately from grading. It is true only when all of these hold:
 
-1. The attempt ended on its own (status `completed`), before any cap.
+1. The trial ended on its own (status `completed`), before any cap.
 2. The final `result` event has subtype `success` and `is_error` false.
 3. The final message is not empty and matches none of the patterns in
    `UNFINISHED_PATTERNS` in [`claude_code.py`](claude_code.py), such as
    "not yet implemented", "remaining work", "ran out of time" or "TODO".
+   A match right after "no", "nothing", "none", "zero" or "without" in the
+   same sentence does not count, so "No remaining issues" is finished.
 
-The pattern list is fixed in code and errs toward calling an attempt
+The pattern list is fixed in code and errs toward calling a trial
 unfinished. The record keeps the phrase that matched in
 `unfinished_statement`.
 
-### Records
+### Files a trial keeps
 
-Each Claude Code attempt keeps, besides the files listed in
+Each Claude Code trial keeps, besides the files listed in
 [Read results](#read-results):
 
-- `events.jsonl`: the full stream-json transcript, and `stderr.log`;
+- `events.jsonl`: the full stream-json transcript;
+- `stderr.log`: Claude Code's error output;
 - `init.json`: the first init event;
 - `proxy/proxy.jsonl`: every proxy decision; `proxy/stdout.log` holds the
   proxy's own messages;
 - `claude-config/`: the managed settings and MCP configuration;
-- `trust/`: the attempt's proxy certificate and certificate bundle;
+- `trust/`: the trial's proxy certificate and certificate bundle;
 - in `run.json`: Claude Code version, model, effort, image and proxy image
   IDs, prompt hash, timings, caps and `cap_fired`, `usage` (counted from the
-  stream), `model_usage` and `result_usage` (reported at the end),
-  `start_event_findings`, `start_event_missing_tools`, tool-call counts,
-  `finished`, and `proxy_hosts` (decisions per host).
+  stream), `model_usage`, `result_usage`, `total_cost_usd`, `num_turns` and
+  `result_subtype` (from the final `result` event), `start_event_findings`,
+  `start_event_missing_tools`, tool-call counts, `finished`, and
+  `proxy_hosts` (decisions per host).
 
-The harness removes the token from the transcript, `stderr.log` and the
-proxy logs, together with anything shaped like an Anthropic token
-(`sk-ant-...`). It also searches the workspace and sets
-`token_in_workspace` (with a warning) if the agent wrote the token there.
-Keep run directories private: they hold full transcripts.
+`total_cost_usd` is the price Claude Code reports at API rates; on a
+subscription nothing is charged per call. The harness removes the token
+from the transcript, `stderr.log` and the proxy logs, together with anything
+shaped like an Anthropic token (`sk-ant-...`). It removes literal copies
+only: a copy the agent reverses or encodes stays. It also searches the
+workspace and sets `token_in_workspace` (with a warning) if the agent wrote
+the token there. Keep run directories private: they hold full transcripts.
+
+### Settings each trial gets
+
+Claude Code reads a managed settings file from `/etc/claude-code/`: a
+policy file that no other settings file can override. The harness writes it
+for each trial and mounts it read-only, beside a read-only directory with
+the proxy certificate.
+
+| Setting | Value |
+|---|---|
+| Configuration directory | A new `CLAUDE_CONFIG_DIR` in the container's in-memory home; nothing from your `~/.claude` |
+| Tools | `Bash`, `Edit`, `Glob`, `Grep`, `NotebookEdit`, `Read`, `WebFetch`, `Write` (`--tools`) |
+| Removed tools | The sub-agent tool (`Agent`, also called `Task`) and `WebSearch`, also denied by name |
+| Permissions | `dontAsk`: any tool call no allow rule names is refused |
+| WebFetch | Allowed only for the stack's documentation hosts |
+| MCP servers | None: `--strict-mcp-config` with an empty configuration; claude.ai connectors off |
+| Plugins and skills | None: built-in plugins switched off, `--disable-slash-commands`, account skill and plugin sync off |
+| Memory and history | Auto memory off; `--no-session-persistence` |
+| Project settings | None: an empty read-only directory is mounted over `/workspace/.claude` |
+| Hooks | Off; permission rules, hooks and MCP servers from any other settings file are ignored |
+| Telemetry | Telemetry, error reporting, auto-update and other non-essential traffic off |
+
+The stack is the framework a case is written for; every current case uses
+Citry. `--setting-sources project` lets Claude Code read a `CLAUDE.md` in
+the workspace, which the per-stack starters will ship (the current starters
+have none). That source would also read `.claude/settings.json`, whose
+`env` block could point Claude Code at another API address, so the trial
+mounts an empty read-only directory at `/workspace/.claude`: neither the
+starter nor the agent can put a settings file there. `prepare` refuses a
+starter that has a `.claude` directory.
+
+### Allowed hosts
+
+The trial container joins a Docker network created for that trial, with no
+route to the internet, no outside DNS and no access to the host. A proxy
+container on the same network (mitmproxy 12.3.1 with
+[`proxy/egress_addon.py`](proxy/egress_addon.py)) is its only way out:
+
+| Host | How the proxy handles it |
+|---|---|
+| `api.anthropic.com` | Passed through still encrypted, so the proxy never sees the token |
+| Citry stack: `citry.dev`, `vuejs.org`, `docs.python.org` | Decrypted and checked per request |
+| Django stack (no case yet): `docs.djangoproject.com`, `htmx.org`, `alpinejs.dev`, `django-htmx.readthedocs.io`, `django-filter.readthedocs.io`, `docs.python.org` | Decrypted and checked per request |
+
+Why the proxy decrypts documentation traffic: `docs.python.org` and
+`docs.djangoproject.com` share a content delivery network with
+`raw.githubusercontent.com`, and that network picks the site from the
+`Host` header. A request to an allowed name with
+`Host: raw.githubusercontent.com` would otherwise read GitHub. The proxy
+creates a certificate authority for each trial, and the trial trusts it
+through `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and similar variables.
+
+The proxy refuses, with HTTP 403 and the text "Blocked by the egress
+proxy.":
+
+- a connection to any host or port not listed above (only port 443 is
+  allowed);
+- a decrypted request whose TLS server name, `Host` header, or full URL in
+  the request line names another host than the one the client connected
+  to;
+- plain HTTP.
+
+A connection whose first bytes are not a whole TLS ClientHello or HTTP
+request (for example a ClientHello sent one byte at a time) is held until
+the proxy can read it, never passed on unread.
+
+`api.anthropic.com` refuses requests meant for other sites (checked by hand
+when the host list was written), which is why it can stay encrypted. The
+proxy writes every decision to `proxy/proxy.jsonl`, with the URL (up to
+2,000 characters) for decrypted requests and a `reason` such as
+`not-listed` or `host-header-mismatch` for refusals.
+
+Which layer covers what:
+
+- **Model calls** reach only `api.anthropic.com`, through the proxy tunnel.
+- **WebFetch** works only for hosts named in an allow rule
+  `WebFetch(domain:HOST)`, and the fetch then goes through the proxy, which
+  stops any other host as well.
+- **Commands the agent runs** (`curl`, `pip`, `git`, `npm`) are limited by
+  the proxy and the network with no route.
+- **WebSearch** is removed and denied. It runs on Anthropic's servers, so no
+  container filter could limit it.
+- **claude.ai connectors and synced skills** are switched off by settings
+  and variables, and the start-event check catches any that still load.
+
+WebFetch runs inside the container and sends the page text to a small
+model for a summary, so each documentation host it reads appears in
+`proxy/proxy.jsonl`; check this in the log of your first real trial. The
+harness turns off WebFetch's preflight, which would otherwise send each
+domain to `api.anthropic.com` for a safety check.
+
+### Start-event check
+
+The first event Claude Code prints is a `system` `init` event listing the
+session's tools, MCP servers, slash commands, skills, plugins, agents and
+model. The harness compares every init event with
+[`claude_allowlist.json`](claude_allowlist.json) as it arrives. Any of these
+marks the trial `contaminated`:
+
+- a name in one of those lists that the allowlist lacks;
+- a model other than `--model`;
+- a Claude Code version other than the pinned one;
+- `apiKeySource` other than `none` (Claude Code reports `none` when it logs
+  in with the token, and the name of the variable when it uses an API key);
+- a permission mode or output style other than the allowed one;
+- a working directory other than `/workspace`, or telemetry left on.
+
+The harness then stops the trial at once, keeps its records, reports the
+findings in `start_event_findings`, and refuses to grade it. A trial that
+ends on its own without an init event is also `contaminated`. A batch stops
+after a contaminated trial, because the cause usually affects every trial.
+
+A chosen tool that does not load is not contamination, but changes what the
+agent can do, so the record lists it in `start_event_missing_tools`. Claude
+Code turns WebFetch on only after it reads the account's policy from
+`api.anthropic.com`, so WebFetch is missing when that request fails.
+
+The allowlist was written by running the pinned Claude Code in the trial
+image with a fake token behind a proxy that refuses every host, and copying
+the lists from its init event. The five agents it lists are built in; with
+the sub-agent tool removed, none can run. To update the file for a new
+version, change the version in the Dockerfile and in the file's
+`claude_code_version`, rebuild the image, and run `verify`: its check of the
+real Claude Code runs it this way and fails with a list of each name the
+file lacks.
 
 ### What `verify` proves
 
 `verify` runs these Claude Code checks without a model call. A fake
 `claude` executable checks what it receives and prints a made-up stream:
 
-- The trial has only its workspace, the read-only managed settings and the
-  read-only certificate directory mounted; its configuration directory and
-  home start empty; it is on its own network.
+- The trial has only its workspace, the read-only managed settings, the
+  empty read-only `/workspace/.claude` and the read-only certificate
+  directory mounted; it cannot write a project settings file; its
+  configuration directory starts empty and its home holds only the
+  harness's Git settings; it is on its own network.
 - The token arrives in the `claude` process, an API key set in the image
   does not, and the token is missing from every file outside the workspace
   even though the fake prints it in a tool result and on stderr.
 - From inside the trial, `https://docs.python.org/` works, while
   `https://github.com/` fails with and without the proxy, a
   `Host: raw.githubusercontent.com` request to an allowed host is refused,
-  and direct connections to an outside address and to the host machine fail.
+  a request line naming `raw.githubusercontent.com` inside an allowed
+  host's tunnel is refused, a ClientHello split after one byte never
+  reaches the site, and direct connections to an outside address and to
+  the host machine fail.
 - An output token cap stops the container within seconds and records
-  `output_tokens`; the time cap records `time`.
-- An init event with an extra MCP server stops the attempt as
+  `output_tokens`, counting from raw `message_delta` events while the
+  `assistant` events show only the starting count; the time cap records
+  `time`.
+- An init event with an extra MCP server stops the trial as
   `contaminated`, and `grade` refuses it.
-- Two attempts run at once with one token, and both are graded.
+- Two trials run at once with one token, and both are graded.
 
 The pinned Claude Code itself then runs with a fake token behind a proxy
-that refuses every host. Its init event must pass the start-event check,
-and the proxy log must show that it asked only for `api.anthropic.com` and
-was refused, so nothing reached Anthropic.
+that refuses `api.anthropic.com` and allows only `docs.python.org`. Its
+init event must pass the start-event check, and the proxy log must show
+`api.anthropic.com` refused, so nothing reached Anthropic. Claude Code is
+also told to download a plugin from `https://docs.python.org/3/` at
+startup; the proxy log must show that request decrypted, which proves that
+Claude Code's own HTTPS requests go through the proxy and trust its
+certificate, as WebFetch's must. WebFetch itself needs a model call, so
+check its requests in the proxy log of your first real trial.
 
-### Known limits
+### Isolation gaps
 
-- The agent runs as the same user as Claude Code, so it can read the token
-  from Claude Code's process. It can send it only to the allowed hosts; a
-  documentation request would appear, without the token, in the proxy log.
-- The proxy cannot see inside the `api.anthropic.com` tunnel.
+- Anything the agent runs can read the token from Claude Code's process
+  environment. The only way out is to an allowed host. The proxy log shows
+  requests to documentation hosts (with the token replaced by
+  `[REDACTED]`), but not requests inside the `api.anthropic.com` tunnel.
 - Claude Code can fetch policy and managed settings for the account from
   `api.anthropic.com`. The start-event check sees what those change in the
   tool, MCP, plugin and skill lists, but not changes to permission rules.
 - The documentation hosts serve their live pages, which can change between
-  attempts.
+  trials.
 
 ## Prepare the pilot or a larger comparison
 
@@ -390,8 +476,10 @@ python run.py execute runs/plan-PLAN_ID.json
 
 The default per-trial limit is 900 seconds. Eight trials can therefore use
 up to about two hours of agent time, plus setup and grading. `execute` starts
-real model calls using the authenticated account. A timeout remains in the
-results; an authentication or harness error stops the batch for inspection.
+real model calls using the authenticated account. A timeout or a token cap
+remains in the results and is graded; any other status, such as an
+authentication or harness error or a `contaminated` Claude Code trial, stops
+the batch for inspection.
 Trials cannot be resumed or silently overwritten. Prepare a fresh trial for
 a retry and retain the failed record.
 
@@ -417,7 +505,9 @@ the skill after seeing pilot results.
 | `inline` | The index plus the exact skill body pasted into the prompt |
 | `skill-auto` | The index with the skill installed for automatic discovery |
 
-All conditions may discover other public documentation. The comparison
+In a Codex trial, every condition may discover other public documentation.
+A Claude Code trial reaches only the hosts under
+[Allowed hosts](#allowed-hosts). The comparison
 measures the starting instruction, not exclusive access to a particular URL.
 The skill is an experimental candidate, not an established best practice.
 Its body is the single source for the `inline` condition.
@@ -455,13 +545,14 @@ Each trial keeps:
 
 - `workspace/`: the agent's application, tests, and initial Git commit;
 - `prompt.md` and `run.json`: exact instructions, input hashes, model, effort,
-  image ID, status, wall time, and token usage when emitted by Codex;
+  image ID, status, wall time, and token usage when the agent reports it;
 - `container.json` and `versions.json`: actual mounts and installed tools;
 - `events.jsonl`, `stderr.log`, and `final.md`: raw events, diagnostics, and
   the final agent message;
 - `grade/`: test output, JUnit details, and the recorded behavioral result.
 
-An exit code of zero means Codex finished, not that the application passed.
+An exit code of zero means the agent finished, not that the application
+passed.
 Missing usage is unknown, not zero cost. Compare failures and timeouts alongside
 successful runs; do not calculate efficiency only for successes. The harness
 records total agent time, not time to the first working implementation. Review
@@ -492,9 +583,11 @@ after confirming its container has stopped. Log in again if refreshed
 credentials could not be saved. Preserve the incomplete result and prepare
 a new trial; it is not a valid completed sample.
 
-A Claude Code trial also leaves a proxy container `citry-eval-ID-proxy`, a
-Docker network `citry-eval-ID-net`, and a lock directory `.running` inside
-its run directory. Remove the two containers first, then the network.
+A Claude Code trial also leaves a proxy container, a network and a lock.
+`ID` is the run ID. Remove the trial container `citry-eval-ID` and the proxy
+container `citry-eval-ID-proxy`, then the network `citry-eval-ID-net`.
+Delete the run directory's `.running` folder only after both containers are
+gone, and do not run that directory again.
 
 The default `runs/` directory is Git-ignored. If using `--out` elsewhere,
 choose a private directory outside version control. Credentials can be
