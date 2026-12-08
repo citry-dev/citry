@@ -384,6 +384,47 @@ class PrepareTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "--agent-caused"):
                 runner.grade(argparse.Namespace(directory=directory, cases_dir=SAMPLE, agent_caused=False))
 
+    def test_grade_refuses_an_infrastructure_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary, patch.object(runner, "image_id", return_value="sha256:proxy"):
+            directory = runner.prepare_first_round(options(Path(temporary)), images=IMAGES)
+            path, manifest = runner.load_run(directory)
+            manifest["status"] = "harness_error"
+            runner.write_json(path / "run.json", manifest)
+            with self.assertRaisesRegex(ValueError, "infrastructure failure"):
+                runner.grade(argparse.Namespace(directory=directory, cases_dir=SAMPLE, agent_caused=True))
+
+    def test_capped_and_timed_out_attempts_are_scored_not_rerun(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary, patch.object(runner, "image_id", return_value="sha256:proxy"):
+            directory = runner.prepare_first_round(options(Path(temporary)), images=IMAGES)
+            path, manifest = runner.load_run(directory)
+            for status in ("token_cap", "timeout"):
+                manifest["status"] = status
+                runner.write_json(path / "run.json", manifest)
+                with self.subTest(status), self.assertRaisesRegex(ValueError, "grade it instead"):
+                    runner.rerun(argparse.Namespace(directory=directory, reason="outage", plan=None))
+
+    def test_missing_marks_only_an_ungraded_rerun(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary, patch.object(runner, "image_id", return_value="sha256:proxy"):
+            old = runner.prepare_first_round(options(Path(temporary)), images=IMAGES)
+            path, manifest = runner.load_run(old)
+            manifest["status"] = "agent_error"
+            runner.write_json(path / "run.json", manifest)
+            # An original gets a rerun, not a missing mark.
+            with self.assertRaisesRegex(ValueError, "Only a first-round rerun"):
+                runner.mark_missing(argparse.Namespace(directory=old, reason="outage"))
+            runner.rerun(argparse.Namespace(directory=old, reason="usage limit", plan=None))
+            # An attempt's directory is named after its id.
+            new = old.parent / json.loads((old / "run.json").read_text())["rerun_by"]
+            path, fresh = runner.load_run(new)
+            with self.assertRaisesRegex(ValueError, "has not ended"):
+                runner.mark_missing(argparse.Namespace(directory=new, reason="outage"))
+            fresh["status"] = "agent_error"
+            runner.write_json(path / "run.json", fresh)
+            runner.mark_missing(argparse.Namespace(directory=new, reason="provider outage"))
+            fresh = json.loads((new / "run.json").read_text())
+            self.assertEqual(fresh["missing_reason"], "provider outage")
+            self.assertEqual(runner.result_row(fresh, None)["missing_reason"], "provider outage")
+
     def test_row_counts_every_token_kind(self) -> None:
         manifest = {
             "id": "x",

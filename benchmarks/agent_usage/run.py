@@ -51,6 +51,11 @@ CASES = ("cards", "browser", "events")
 CASE_STACKS = {"cards": "citry", "browser": "citry", "events": "citry"}
 # Statuses after which a batch carries on and the attempt is graded.
 SCORED_STATUSES = ("completed", "timeout", "token_cap")
+# The design scores a cap or a hang as the agent's doing, so these are never rerun.
+AGENT_CAUSED_STATUSES = ("timeout", "token_cap")
+# The design counts a harness crash or a stopped harness as an
+# infrastructure failure, so these are never scored.
+INFRASTRUCTURE_STATUSES = ("harness_error", "preflight_error", "cleanup_error", "interrupted")
 # Set when the person running a parallel batch presses Ctrl-C, so every
 # running attempt stops its container.
 STOP = threading.Event()
@@ -1097,6 +1102,7 @@ def result_row(manifest: dict, grade: dict | None) -> dict:
             "rerun_of",
             "rerun_by",
             "rerun_reason",
+            "missing_reason",
             "scored_as_agent_caused",
             "images",
             "prompt_sha256",
@@ -1147,6 +1153,8 @@ def grade_first_round(args: argparse.Namespace, directory: Path, manifest: dict)
         # Any other ending may be the agent's doing or the infrastructure's.
         # Deciding before the grade is known keeps the choice from depending
         # on the result, so it is a flag, and the row records it.
+        if manifest["status"] in INFRASTRUCTURE_STATUSES:
+            raise ValueError(f"Status {manifest['status']!r} is an infrastructure failure: rerun it, do not grade it")
         if not getattr(args, "agent_caused", False):
             raise ValueError(
                 f"Status {manifest['status']!r} may be an infrastructure failure. Decide before grading: "
@@ -1491,8 +1499,10 @@ def rerun(args: argparse.Namespace) -> None:
     if (directory / "grade").exists():
         # The design decides on a rerun before anyone sees the grade.
         raise ValueError("This attempt was already graded, so it cannot be rerun")
+    if manifest["status"] in AGENT_CAUSED_STATUSES:
+        raise ValueError(f"The design scores an attempt that ended {manifest['status']}; grade it instead")
     if manifest.get("rerun_of"):
-        raise ValueError("This attempt is already a rerun; the design reports it as missing")
+        raise ValueError("This attempt is already a rerun; if it failed for an infrastructure reason, use `missing`")
     if manifest.get("rerun_by"):
         raise ValueError(f"This attempt was already rerun as {manifest['rerun_by']}")
     if not args.reason.strip():
@@ -1530,6 +1540,29 @@ def rerun(args: argparse.Namespace) -> None:
         batch.setdefault("replaced", []).append(old)
         write_json(args.plan, batch)
     print(new)
+
+
+def mark_missing(args: argparse.Namespace) -> None:
+    """
+    Record that a rerun failed for an infrastructure reason too.
+
+    The design reports such an attempt as missing. Like a rerun, the
+    decision comes before any grade, and the reason is logged in the row.
+    """
+    directory, manifest = load_run(args.directory)
+    if manifest.get("mode") != FIRST_ROUND or not manifest.get("rerun_of"):
+        raise ValueError("Only a first-round rerun can be reported as missing; rerun the original instead")
+    if manifest["status"] in {"prepared", "running"}:
+        raise ValueError("This attempt has not ended")
+    if manifest["status"] in AGENT_CAUSED_STATUSES:
+        raise ValueError(f"The design scores an attempt that ended {manifest['status']}; grade it instead")
+    if (directory / "grade").exists():
+        raise ValueError("This attempt was already graded, so it cannot be reported as missing")
+    if not args.reason.strip():
+        raise ValueError("Give the infrastructure reason with --reason")
+    manifest["missing_reason"] = args.reason.strip()
+    write_json(directory / "run.json", manifest)
+    print(f"missing: {directory}")
 
 
 def preflight_command(args: argparse.Namespace) -> None:
@@ -1800,6 +1833,11 @@ def main() -> None:
     command.add_argument("directory", type=Path)
     command.add_argument("--reason", required=True, help="The infrastructure signal, such as a usage-limit error")
     command.add_argument("--plan", type=Path, help="The plan whose block the new attempt joins")
+    command = sub.add_parser(
+        "missing", help="First round: report a rerun that failed for an infrastructure reason too"
+    )
+    command.add_argument("directory", type=Path)
+    command.add_argument("--reason", required=True, help="The infrastructure signal, such as a usage-limit error")
     command = sub.add_parser("preflight", help="First round: check both starters and the acceptance suite")
     add_image_options(command)
     command.add_argument("--out", type=Path, default=ROOT / "runs")
@@ -1837,6 +1875,7 @@ def main() -> None:
         "check-cases": check_cases_command,
         "grade-patch": grade_patch_command,
         "rerun": rerun,
+        "missing": mark_missing,
     }
     if args.command == "build":
         if "cases" in args.only:

@@ -374,8 +374,8 @@ see the answers. They are kept privately in `citry-dev/citry-ops`:
   allowlist;
 - the keyword rule for "finished", the log signals that mark an
   infrastructure failure, the two tasks the second setting runs in the pilot,
-  the run-order seed, the number of attempts per usage window, and the size
-  and seed of the audit sample;
+  the run-order seed, the seed of the permutation test, the number of
+  attempts per usage window, and the size and seed of the audit sample;
 - the analysis script, tested on made-up data before any run.
 
 A manifest lists the SHA-256 of each of those files. Before calibration, the

@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import itertools
 import json
 import random
 import sys
@@ -179,7 +180,7 @@ class OutcomeTest(unittest.TestCase):
         for item in citry[:6]:
             item["finished"] = False
         self.assertFalse(judge(rows)["directions"]["citry"]["cost"]["finish_rate"])
-        # 10 points lower exactly passes: 4 of 40 unfinished needs 40 attempts.
+        # 6 of 60 unfinished is exactly 10 points lower and passes; 7 of 60 does not.
         rows = batch(even(10, 40, attempts=10))
         for item in [item for item in rows if item["stack"] == "citry"][:6]:
             item["finished"] = False
@@ -226,7 +227,7 @@ class PermutationTest(unittest.TestCase):
 
     def test_hand_checked_p(self) -> None:
         # One task: Citry fails 0 and 0, Django 1 and 1 (of 1 unit). Of the 6
-        # ways to split four attempts in two pairs, only the real one gives
+        # ways to pick which two attempts are Django's, only the real one gives
         # Django both failures, so about 1 in 6 shuffles reach the real gap,
         # and every shuffle's gap is at most the real one.
         rows = [
@@ -268,6 +269,53 @@ class PermutationTest(unittest.TestCase):
         self.assertEqual(result["shuffles_at_least_as_large"]["django"], 1_000)
         self.assertLess(abs(result["shuffles_at_least_as_large"]["citry"] - 500), 60)
 
+    def test_p_matches_an_exact_count_with_unequal_sizes(self) -> None:
+        # Two tasks whose sides hold different numbers of attempts and whose
+        # shares have different denominators, as after a missing attempt.
+        # Listing every split by hand gives the exact chance of a gap at
+        # least as large; 10,000 shuffles must land within 4 standard errors.
+        tasks = {
+            "a": ([Fraction(0), Fraction(1, 2)], [Fraction(1, 2), Fraction(1), Fraction(1)]),
+            "b": ([Fraction(0), Fraction(0), Fraction(1, 3)], [Fraction(1, 3), Fraction(2, 3)]),
+        }
+        rows = []
+        for task, (citry, django) in tasks.items():
+            for stack, shares in (("citry", citry), ("django", django)):
+                for n, share in enumerate(shares):
+                    units = share.denominator * 6
+                    rows.append(row(n, task, stack, int(share * units), units=units))
+
+        def gap(split: dict[str, tuple[list[Fraction], list[Fraction]]]) -> Fraction:
+            return sum(
+                (sum(django) / len(django) - sum(citry) / len(citry) for citry, django in split.values()), Fraction(0)
+            ) / len(split)
+
+        real = gap(tasks)
+        per_task = []
+        for citry, django in tasks.values():
+            pooled = citry + django
+            per_task.append(
+                [
+                    ([pooled[i] for i in range(len(pooled)) if i not in chosen], [pooled[i] for i in chosen])
+                    for chosen in itertools.combinations(range(len(pooled)), len(django))
+                ]
+            )
+        splits = list(itertools.product(*per_task))
+        exact = Fraction(sum(gap(dict(zip(tasks, split, strict=True))) >= real for split in splits), len(splits))
+        self.assertEqual(len(splits), 100)
+        setting = analysis.select(rows, stage="scored").settings[HEADLINE]
+        result = analysis.permutation_test(setting, list(tasks), seed=2026, draws=10_000)
+        error = (float(exact) * (1 - float(exact)) / 10_000) ** 0.5
+        self.assertLess(abs(float(result["p"]["citry"]) - float(exact)), 4 * error)
+        self.assertGreater(float(exact), 0.01)
+
+    def test_task_order_does_not_change_p(self) -> None:
+        shares = {task: ([0, 10, 20, 30, 40, 50], [5, 15, 30, 40, 60, 70]) for task in TASKS}
+        setting = analysis.select(batch(shares), stage="scored").settings[HEADLINE]
+        forward = analysis.permutation_test(setting, TASKS, seed=3, draws=500)
+        backward = analysis.permutation_test(setting, list(reversed(TASKS)), seed=3, draws=500)
+        self.assertEqual(forward, backward)
+
     def test_the_design_uses_ten_thousand_draws(self) -> None:
         self.assertEqual(analysis.DRAWS, 10_000)
 
@@ -275,54 +323,98 @@ class PermutationTest(unittest.TestCase):
 class ExcludedRowsTest(unittest.TestCase):
     """Contaminated attempts, infrastructure reruns and missing attempts."""
 
-    def rerun(self, rows: list[dict], index: int, *, reason: str, graded: bool, contaminated: bool = False) -> None:
-        """Turn rows[index] into an infrastructure failure and append its rerun."""
+    def rerun(
+        self,
+        rows: list[dict],
+        index: int,
+        *,
+        reason: str = "outage",
+        status: str = "harness_error",
+        ending: str = "graded",
+    ) -> dict:
+        """
+        Make rows[index] an infrastructure failure and append its rerun, as run.py writes them.
+
+        `ending` says how the rerun ended: graded, reported missing with
+        `run.py missing`, contaminated, a harness crash, or undecided.
+        """
         original = rows[index]
-        fresh = dict(original, id=original["id"] + "-rerun", rerun_of=original["id"])
+        # run.py's `rerun` copies the reason onto the new attempt too.
+        fresh = dict(original, id=original["id"] + "-rerun", rerun_of=original["id"], rerun_reason=reason)
         original.update(
             graded=False,
-            status="contaminated" if contaminated else "harness_error",
-            contaminated=contaminated,
+            status=status,
+            contaminated=status == "contaminated",
             rerun_by=fresh["id"],
             rerun_reason=reason,
         )
-        if not graded:
-            fresh.update(graded=False, status="agent_error", rerun_reason=None)
+        ungraded = {"graded": False, "status": "agent_error"}
+        fresh.update(
+            {
+                "graded": {},
+                "missing": ungraded | {"missing_reason": "provider outage"},
+                "contaminated": ungraded | {"status": "contaminated", "contaminated": True},
+                "crash": ungraded | {"status": "harness_error"},
+                "undecided": ungraded,
+            }[ending]
+        )
         rows.append(fresh)
+        return fresh
 
     def test_contaminated_attempt_rerun_is_excluded_and_counted(self) -> None:
         rows = batch(even(10, 40))
-        self.rerun(rows, 0, reason="start-event check", graded=True, contaminated=True)
-        rows[-1]["failed_units"] = 0
+        self.rerun(rows, 0, reason="start-event check", status="contaminated")["failed_units"] = 0
         result = judge(rows)
         citry = result["sides"]["citry"]
         self.assertEqual(citry["contaminated"], 1)
         self.assertEqual(citry["infrastructure_reruns"], {"contaminated": 1})
+        self.assertEqual(citry["rerun_original_statuses"], {"contaminated": 1})
         self.assertEqual(citry["scored"], 36)
         self.assertEqual(citry["missing"], 0)
         # The rerun's 0 replaced the original's 10.
         self.assertEqual(citry["spread"]["zero_failed"], 1)
 
     def test_rerun_that_fails_again_is_missing(self) -> None:
+        django = 6  # batch() writes task 1's six Citry rows first
+        for ending, cause, contaminated in (
+            ("missing", "provider outage", 0),
+            ("contaminated", "contaminated", 1),
+            ("crash", "harness_error", 0),
+        ):
+            rows = batch(even(10, 40))
+            self.rerun(rows, django, reason="usage limit", status="agent_error", ending=ending)
+            result = judge(rows)
+            side = result["sides"]["django"]
+            with self.subTest(ending):
+                self.assertEqual(side["infrastructure_reruns"], {"usage limit": 1})
+                self.assertEqual(side["missing_causes"], {cause: 1})
+                self.assertEqual(side["contaminated"], contaminated)
+                self.assertEqual(result["attempts"]["missing"], 1)
+                self.assertEqual(result["outcome"], "Citry left fewer bugs")
+
+    def test_undecided_rerun_stops_the_analysis(self) -> None:
+        # The agent may have broken the rerun; only a person can say it was the infrastructure.
         rows = batch(even(10, 40))
-        self.rerun(rows, [item["stack"] for item in rows].index("django"), reason="usage limit", graded=False)
-        result = judge(rows)
-        django = result["sides"]["django"]
-        self.assertEqual(django["infrastructure_reruns"], {"usage limit": 1})
-        self.assertEqual(django["missing"], 1)
-        self.assertEqual(django["missing_causes"], {"agent_error": 1})
-        self.assertEqual(result["attempts"]["missing"], 1)
-        self.assertEqual(result["outcome"], "Citry left fewer bugs")
+        self.rerun(rows, 0, ending="undecided")
+        with self.assertRaisesRegex(analysis.AnalysisError, "run.py missing"):
+            judge(rows)
+
+    def test_a_capped_or_timed_out_attempt_cannot_be_rerun(self) -> None:
+        for status in ("token_cap", "timeout"):
+            rows = batch(even(10, 40))
+            self.rerun(rows, 0, status=status)
+            with self.subTest(status), self.assertRaisesRegex(analysis.AnalysisError, "which the design scores"):
+                judge(rows)
 
     def test_missing_share_edge(self) -> None:
         # 5 tasks, 60 places: 6 missing is exactly 10%, which still gives a result.
         rows = batch(even(10, 40, tasks=TASKS[:5]))
         for index in range(6):
-            self.rerun(rows, index * 6, reason="outage", graded=False)
+            self.rerun(rows, index * 6, ending="missing")
         result = judge(rows)
         self.assertEqual(result["attempts"]["missing_share"], 0.1)
         self.assertEqual(result["outcome"], "Citry left fewer bugs")
-        self.rerun(rows, 1, reason="outage", graded=False)
+        self.rerun(rows, 1, ending="missing")
         result = judge(rows)
         self.assertEqual(result["outcome"], "no result")
         self.assertIn("more than 10.0%", result["reason"])
@@ -333,14 +425,14 @@ class ExcludedRowsTest(unittest.TestCase):
         self.assertEqual(result["attempts"], {"places": 72, "scored": 60, "missing": 12, "missing_share": 0.166667})
         self.assertEqual(result["sides"]["citry"]["missing_causes"], {"never run": 6})
         self.assertEqual(result["outcome"], "no result")
-        # Without --tasks the script cannot know about the task, so the README tells you to pass it.
+        # Without --tasks the script knows only the five tasks that have rows.
         self.assertEqual(judge(rows)["task_count"], 5)
 
     def test_a_side_with_nothing_scored_on_a_task_gives_no_result(self) -> None:
         rows = batch(even(10, 40))
         citry_task_one = [i for i, item in enumerate(rows) if item["task"] == TASKS[0] and item["stack"] == "citry"]
         for index in citry_task_one:
-            self.rerun(rows, index, reason="outage", graded=False)
+            self.rerun(rows, index, ending="missing")
         result = judge(rows)
         self.assertEqual(result["attempts"]["missing"], 6)
         self.assertEqual(result["outcome"], "no result")
@@ -352,11 +444,14 @@ class ExcludedRowsTest(unittest.TestCase):
 
     def test_undecided_and_unfinished_rows_stop_the_analysis(self) -> None:
         cases = [
-            ("decide before analysis", {"graded": False, "status": "agent_error"}),
-            ("decide before analysis", {"graded": False, "status": "contaminated", "contaminated": True}),
+            ("grade it with --agent-caused or rerun it", {"graded": False, "status": "agent_error"}),
+            ("infrastructure failure: rerun it", {"graded": False, "status": "contaminated", "contaminated": True}),
+            ("infrastructure failure: rerun it", {"graded": False, "status": "harness_error"}),
+            ("infrastructure failure, but was graded", {"status": "harness_error"}),
             ("not graded yet", {"graded": False, "status": "completed"}),
             ("has not ended", {"graded": False, "status": "prepared"}),
             ("must be int", {"failed_units": None}),
+            ("must be bool", {"finished": None}),
             ("is impossible", {"failed_units": 101}),
             ("that row is missing", {"graded": False, "status": "harness_error", "rerun_by": "gone"}),
         ]
@@ -368,7 +463,7 @@ class ExcludedRowsTest(unittest.TestCase):
 
     def test_graded_and_rerun_is_refused(self) -> None:
         rows = batch(even(10, 40))
-        self.rerun(rows, 0, reason="outage", graded=True)
+        self.rerun(rows, 0, status="agent_error")
         rows[0]["graded"] = True
         with self.assertRaisesRegex(analysis.AnalysisError, "both graded and rerun"):
             judge(rows)
@@ -383,13 +478,27 @@ class ExcludedRowsTest(unittest.TestCase):
         rows = batch(even(10, 40)) + batch(even(40, 10), stage="pilot") + [{"id": "old", "case": "cards"}]
         selection = analysis.select(rows, stage="scored")
         self.assertEqual((selection.other_rows, selection.other_stages), (1, 72))
-        self.assertEqual(
-            analysis.judge(selection.settings[HEADLINE], tasks=None, attempts_per_task=None, seed=1, draws=100)[
-                "outcome"
-            ],
-            "Citry left fewer bugs",
-        )
+        result = analysis.judge(selection.settings[HEADLINE], tasks=None, attempts_per_task=None, seed=1, draws=100)
+        self.assertEqual(result["outcome"], "Citry left fewer bugs")
         self.assertEqual(analysis.select(rows, stage="scored", plans=["other"]).settings, {})
+
+    def test_a_task_run_again_after_a_grader_fix(self) -> None:
+        # The design voids a task after a grader bug and runs it again on
+        # both sides; the report gives the headline both ways.
+        first = batch(even(10, 40), case_sha256="old")
+        again = batch(even(30, 30, tasks=TASKS[:1]), plan="plan-again", case_sha256="new")
+        for item in again:
+            item["id"] += "-again"
+        rows = first + again
+        with self.assertRaisesRegex(analysis.AnalysisError, "different case, grader or image hashes"):
+            analysis.select(rows, stage="scored")
+        original = analysis.select(rows, stage="scored", plans=["plan-test"])
+        corrected = analysis.select(rows, stage="scored", leave_out=[("plan-test", TASKS[0])])
+        self.assertEqual(len(original.settings[HEADLINE].scored(TASKS[0], "citry")), 6)
+        corrected_result = analysis.judge(
+            corrected.settings[HEADLINE], tasks=TASKS, attempts_per_task=6, seed=1, draws=100
+        )
+        self.assertEqual(corrected_result["per_task"][TASKS[0]]["citry"]["mean"], 0.3)
 
 
 class SideCountsTest(unittest.TestCase):
@@ -591,6 +700,22 @@ class CommandTest(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertIn("has no scored calibration attempt", errors.getvalue())
             self.assertFalse((directory / "cal").exists())
+            # The scored stage needs the design's tasks and attempt count, so a missing task is counted.
+            with contextlib.redirect_stderr(errors):
+                code = analysis.main(
+                    [
+                        "verdict",
+                        str(directory / "rows.json"),
+                        "--out",
+                        str(directory / "x"),
+                        "--headline",
+                        HEADLINE,
+                        "--seed",
+                        "1",
+                    ]
+                )
+            self.assertEqual(code, 2)
+            self.assertIn("--tasks and --attempts-per-task", errors.getvalue())
 
 
 class RowContractTest(unittest.TestCase):

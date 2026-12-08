@@ -1,5 +1,5 @@
 """
-Turn first-round result rows into the result the design fixes before any run.
+Turn first-round result rows into a result, by the rules the design fixes before any run.
 
 The first round (docs/design/ai_development_benchmarks.md, "First round")
 gives Claude Code the same Django app built two ways, Citry or Django
@@ -8,16 +8,18 @@ attempt leaves failing. `run.py report` prints one JSON row per attempt.
 This script reads those rows and applies the design's rules:
 
 - `verdict` judges a stage's attempts (normally `--stage scored`) by the
-  four defect rules, the cost check and the outcome wording in "What counts
-  as a win", once per model setting, never combining settings;
-- `calibration` computes each setting's clean rate and picks the two
-  settings by the rule in "Calibration picks the models".
+  four rules, the cost check and the outcome wording in "What counts as a
+  win". A setting is one model at one effort level, such as
+  `claude-sonnet-5-5/medium`; each is judged on its own, never combined;
+- `calibration` computes each setting's clean rate (the share of its
+  attempts that pass every requirement) and picks the two settings by the
+  rule in "Calibration picks the models".
 
 Each subcommand writes `analysis.json` (every number the rules read) and
 `summary.md` (the same result for a person). The script uses only Python's
 standard library and makes no model or Docker calls. Its file is hashed
-into the pre-registration manifest, so every choice the design leaves open
-is a named constant below or a command-line argument.
+into the pre-registration manifest, so the choices the design leaves
+open are fixed in this file or given on the command line.
 
 Fractions are compared exactly: each graded row carries the whole numbers
 `failed_units` and `units`, so a share at exactly 30% or 5 points is not
@@ -94,6 +96,11 @@ NOT_ENDED = frozenset({"prepared", "running"})
 # run.py grades these without asking; any other status needs a person's
 # decision first (grade with --agent-caused, or rerun).
 SCORED_STATUSES = frozenset({"completed", "timeout", "token_cap"})
+# The design scores a cap or a hang, so an attempt that ended so is never rerun.
+AGENT_CAUSED_STATUSES = frozenset({"timeout", "token_cap"})
+# The design counts a harness crash or a stopped harness as an
+# infrastructure failure, so such an attempt is never scored.
+INFRASTRUCTURE_STATUSES = frozenset({"harness_error", "preflight_error", "cleanup_error", "interrupted"})
 # `cap_fired` values that mean a token cap stopped the attempt.
 TOKEN_CAPS = frozenset({"input_tokens", "output_tokens"})
 
@@ -125,6 +132,8 @@ class Attempt:
     app_started: bool
     every_page_failed: bool
     token_cap: bool
+    # The task, grader and images it was graded with; one task's attempts must share them.
+    version: tuple[str, str, str]
 
     @property
     def clean(self) -> bool:
@@ -141,7 +150,9 @@ class SideCounts:
     """What one side lost before scoring, and why."""
 
     contaminated: int = 0
+    # Reruns by the reason a person gave, and by the status the original ended with.
     reruns: Counter[str] = field(default_factory=Counter)
+    rerun_statuses: Counter[str] = field(default_factory=Counter)
     missing: Counter[str] = field(default_factory=Counter)
 
 
@@ -152,7 +163,9 @@ class Setting:
     name: str
     attempts: list[Attempt] = field(default_factory=list)
     counts: dict[str, SideCounts] = field(default_factory=lambda: {stack: SideCounts() for stack in STACKS})
-    # Original attempts per (task, stack): each takes one place in the design.
+    # Original attempts per (task, stack). The design plans a fixed number
+    # of attempts per task and side; each is one place, which the attempt
+    # or its rerun fills.
     places: Counter[tuple[str, str]] = field(default_factory=Counter)
 
     def scored(self, task: str, stack: str) -> list[Attempt]:
@@ -178,7 +191,7 @@ def exact(value: object, what: str) -> Fraction:
 
 
 def is_first_round(row: object) -> bool:
-    # `report` also prints the September harness's rows, which have no task.
+    # `report` also prints the earlier harness's rows, which have a `case` field and no `task`.
     return isinstance(row, dict) and "task" in row and "graded" in row
 
 
@@ -216,14 +229,12 @@ def graded_attempt(row: dict) -> Attempt:
         app_started=row["app_started"],
         every_page_failed=row["every_page_failed"],
         token_cap=row.get("cap_fired") in TOKEN_CAPS,
+        version=(
+            str(row.get("case_sha256")),
+            str(row.get("grader_sha256")),
+            json.dumps(row.get("images"), sort_keys=True),
+        ),
     )
-
-
-def failure_cause(row: dict) -> str:
-    """Name why an ungraded attempt was not scored: the rerun reason a person gave, or its status."""
-    if row.get("contaminated"):
-        return "contaminated"
-    return str(row.get("rerun_reason") or row.get("status"))
 
 
 def load_rows(paths: Sequence[Path]) -> list[dict]:
@@ -245,22 +256,34 @@ class Selection:
     other_stages: int
 
 
-def select(rows: Iterable[Any], *, stage: str, plans: Sequence[str] | None = None) -> Selection:
+def select(
+    rows: Iterable[Any],
+    *,
+    stage: str,
+    plans: Sequence[str] | None = None,
+    leave_out: Sequence[tuple[str, str]] = (),
+) -> Selection:
     """
     Sort one stage's rows into settings, scored attempts, and attempts lost before scoring.
 
     The design gives an infrastructure failure one rerun, which takes the
     failed attempt's place. So each original attempt is one place in the
-    design: it is scored when it, or its rerun, was graded. A rerun that was
-    not graded is reported as missing. An attempt that has not ended, was
-    not graded yet, or still waits for a person's decision (grade it with
-    --agent-caused, or rerun it) stops the analysis, because guessing would
-    change the result.
+    design: it is scored when it, or its rerun, was graded. A rerun that
+    was contaminated, crashed the harness, or that a person reported
+    missing with `run.py missing`, leaves its place missing. An attempt that has not ended, was
+    not graded yet, or still waits for a person's decision stops the
+    analysis, because guessing would change the result.
     """
     rows = list(rows)
     first_round = [row for row in rows if is_first_round(row)]
     other_rows = len(rows) - len(first_round)
-    in_stage = [row for row in first_round if row.get("stage") == stage and (not plans or row.get("plan") in plans)]
+    in_stage = [
+        row
+        for row in first_round
+        if row.get("stage") == stage
+        and (not plans or row.get("plan") in plans)
+        and (row.get("plan"), row.get("task")) not in leave_out
+    ]
     by_id: dict[str, dict] = {}
     for row in in_stage:
         if not isinstance(row.get("id"), str) or row["id"] in by_id:
@@ -269,6 +292,8 @@ def select(rows: Iterable[Any], *, stage: str, plans: Sequence[str] | None = Non
             raise AnalysisError(f"Row {row['id']}: unknown stack {row.get('stack')!r}")
         if row.get("status") in NOT_ENDED:
             raise AnalysisError(f"Row {row['id']} has not ended (status {row['status']}); finish the batch first")
+        if row["graded"] and row.get("status") in INFRASTRUCTURE_STATUSES:
+            raise AnalysisError(f"Row {row['id']} ended {row['status']}, an infrastructure failure, but was graded")
         by_id[row["id"]] = row
     reruns: dict[str, dict] = {}
     for row in by_id.values():
@@ -276,7 +301,7 @@ def select(rows: Iterable[Any], *, stage: str, plans: Sequence[str] | None = Non
         if original is None:
             continue
         if original not in by_id:
-            raise AnalysisError(f"Row {row['id']} reruns {original}, which is not among this stage's rows")
+            raise AnalysisError(f"Row {row['id']} reruns {original}, which is not among the rows read")
         if by_id[original].get("rerun_of") is not None:
             raise AnalysisError(f"Row {row['id']} reruns a rerun; the design gives one rerun")
         if original in reruns:
@@ -296,29 +321,58 @@ def select(rows: Iterable[Any], *, stage: str, plans: Sequence[str] | None = Non
         if rerun is None and row.get("rerun_by"):
             raise AnalysisError(f"Row {row['id']} was rerun as {row['rerun_by']}, but that row is missing")
         if rerun is None:
-            if row["graded"]:
-                setting.attempts.append(graded_attempt(row))
-            elif row.get("status") in SCORED_STATUSES:
-                raise AnalysisError(f"Row {row['id']} ended {row['status']} but is not graded yet")
-            else:
-                raise AnalysisError(
-                    f"Row {row['id']} ended {row.get('status')}: decide before analysis, "
-                    "grade it with --agent-caused or rerun it"
-                )
+            setting.attempts.append(scored_attempt(row))
             continue
         # The original failed for an infrastructure reason; the rerun takes its place.
         if row["graded"]:
             raise AnalysisError(f"Row {row['id']} was both graded and rerun; only one may count")
-        counts.reruns[failure_cause(row)] += 1
+        if row.get("status") in AGENT_CAUSED_STATUSES:
+            raise AnalysisError(f"Row {row['id']} ended {row['status']}, which the design scores, but was rerun")
+        counts.reruns["contaminated" if row.get("contaminated") else str(row.get("rerun_reason"))] += 1
+        counts.rerun_statuses[str(row.get("status"))] += 1
         counts.contaminated += bool(row.get("contaminated"))
         if rerun["graded"]:
-            setting.attempts.append(graded_attempt(rerun))
-        elif rerun.get("status") in SCORED_STATUSES:
-            raise AnalysisError(f"Row {rerun['id']} ended {rerun['status']} but is not graded yet")
+            setting.attempts.append(scored_attempt(rerun))
+        elif rerun.get("contaminated"):
+            # The start-event check voided the rerun too: an infrastructure failure by the design.
+            counts.missing["contaminated"] += 1
+            counts.contaminated += 1
+        elif rerun.get("status") in INFRASTRUCTURE_STATUSES:
+            # The harness itself failed again, which the design never scores.
+            counts.missing[str(rerun["status"])] += 1
+        elif rerun.get("missing_reason"):
+            counts.missing[str(rerun["missing_reason"])] += 1
         else:
-            counts.missing[failure_cause(rerun)] += 1
-            counts.contaminated += bool(rerun.get("contaminated"))
+            scored_attempt(rerun)  # raises with what to decide
+    for setting in settings.values():
+        for task in setting.tasks:
+            versions = {a.version for a in setting.attempts if a.task == task}
+            if len(versions) > 1:
+                raise AnalysisError(
+                    f"{setting.name}: {task} has attempts graded with different case, grader or image hashes; "
+                    "pick one run with --plan or --leave-out"
+                )
     return Selection(settings, other_rows, len(first_round) - len(in_stage))
+
+
+def scored_attempt(row: dict) -> Attempt:
+    """Read a graded row, or stop with what a person must decide about an ungraded one."""
+    if row["graded"]:
+        return graded_attempt(row)
+    status = row.get("status")
+    if status in SCORED_STATUSES:
+        raise AnalysisError(f"Row {row['id']} ended {status} but is not graded yet")
+    if row.get("contaminated") or status in INFRASTRUCTURE_STATUSES:
+        # `grade` refuses these, so a rerun is the only way forward.
+        raise AnalysisError(f"Row {row['id']} ended {status}, an infrastructure failure: rerun it")
+    if row.get("rerun_of") is not None:
+        raise AnalysisError(
+            f"Row {row['id']} ended {status}: decide before analysis, grade it with --agent-caused, "
+            "or report it with `run.py missing` if it failed for an infrastructure reason"
+        )
+    raise AnalysisError(
+        f"Row {row['id']} ended {status}: decide before analysis, grade it with --agent-caused or rerun it"
+    )
 
 
 # --- Numbers --------------------------------------------------------------------
@@ -400,15 +454,18 @@ def permutation_test(setting: Setting, tasks: Sequence[str], *, seed: int, draws
     """
     if draws <= 0:
         raise AnalysisError("draws must be positive")
-    # Every share is k/n with a small n. Scaling each share by the common
-    # denominator, and each task's sums by the common number of attempts,
-    # turns the gap (times a constant) into a sum of whole numbers.
+    # Every share is k/n with a small n, so scaling by the common
+    # denominator makes each share a whole number. Multiplying each side's
+    # sum by size / (its attempts in the task) turns it into that side's task
+    # mean times size, so the gap times a constant is a whole number and a
+    # shuffle that ties the real gap is counted exactly.
     scale = math.lcm(*(a.share.denominator for a in setting.attempts))
     size = math.lcm(*(len(setting.scored(task, stack)) for task in tasks for stack in STACKS))
     pools: list[tuple[list[int], int, int, int]] = []
     real_gap = 0
-    for task in tasks:
-        # Attempts in id order, so the shuffles do not depend on the order of the input rows.
+    # Tasks in name order and attempts in id order, so the shuffles depend
+    # on neither the order of the input rows nor the order of --tasks.
+    for task in sorted(tasks):
         pooled = sorted((a for stack in STACKS for a in setting.scored(task, stack)), key=lambda a: a.id)
         values = [int(a.share * scale) for a in pooled]
         django_size = len(setting.scored(task, DJANGO))
@@ -423,7 +480,7 @@ def permutation_test(setting: Setting, tasks: Sequence[str], *, seed: int, draws
         for values, django_size, django_weight, citry_weight in pools:
             shuffled = values[:]
             rng.shuffle(shuffled)
-            # The first places in the shuffled list are Django's, the rest Citry's.
+            # The first django_size values go to Django, the rest to Citry.
             drawn += sum(shuffled[:django_size]) * django_weight - sum(shuffled[django_size:]) * citry_weight
         citry_count += drawn >= real_gap
         django_count += drawn <= real_gap
@@ -458,7 +515,7 @@ def judge(
     setting: Setting, *, tasks: Sequence[str] | None, attempts_per_task: int | None, seed: int, draws: int = DRAWS
 ) -> dict:
     """Apply "What counts as a win" to one setting's rows and return every number it read."""
-    tasks = list(tasks) if tasks else setting.tasks
+    tasks = sorted(tasks) if tasks else setting.tasks
     unknown = sorted(set(setting.tasks) - set(tasks))
     if unknown:
         raise AnalysisError(f"{setting.name}: rows for tasks not in --tasks: {', '.join(unknown)}")
@@ -485,6 +542,7 @@ def judge(
             "missing_causes": dict(sorted((counts.missing + Counter({"never run": never_run[stack]})).items())),
             "contaminated": counts.contaminated,
             "infrastructure_reruns": dict(sorted(counts.reruns.items())),
+            "rerun_original_statuses": dict(sorted(counts.rerun_statuses.items())),
             "did_not_start": {
                 "total": sum(a.did_not_start for a in attempts),
                 "patch_not_applied": sum(not a.patch_applied for a in attempts),
@@ -520,8 +578,9 @@ def judge(
         },
         "sides": sides,
     }
-    # No result: too many attempts missing, or a task with nothing scored on
-    # a side, whose task mean the design's average cannot do without.
+    # No result when too many attempts are missing, or when a task has no
+    # scored attempt on one side, because the task-averaged mean needs a
+    # mean for every task.
     empty = [f"{task} on {stack}" for task in tasks for stack in STACKS if not setting.scored(task, stack)]
     if not places or Fraction(missing, places) > MISSING_LIMIT:
         return result | {
@@ -920,12 +979,21 @@ def parse(argv: Sequence[str] | None = None) -> argparse.Namespace:
         command.add_argument("rows", type=Path, nargs="+", help="JSON files that `run.py report` printed")
         command.add_argument("--out", type=Path, required=True, help="Directory for analysis.json and summary.md")
         command.add_argument("--plan", action="append", help="Use only rows of this plan id (repeatable)")
+        command.add_argument(
+            "--leave-out",
+            action="append",
+            default=[],
+            metavar="PLAN:TASK",
+            help="Leave out one task's rows from one plan, such as a task a grader bug voided (repeatable)",
+        )
         if name == "verdict":
             command.add_argument("--stage", default="scored", help="Stage to judge: scored (default) or pilot")
             command.add_argument("--headline", required=True, help="The headline setting, MODEL/EFFORT")
             command.add_argument("--seed", type=int, required=True, help="Seed for the permutation test's shuffles")
             command.add_argument(
-                "--tasks", nargs="+", help="Every task the design ran; a task without rows counts as missing"
+                "--tasks",
+                nargs="+",
+                help="Every task the design ran; with --attempts-per-task, a task without rows counts as missing",
             )
             command.add_argument(
                 "--attempts-per-task", type=int, help="Attempts per task per side the design planned (6 when scored)"
@@ -940,9 +1008,16 @@ def parse(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse(argv)
     try:
+        leave_out = [tuple(entry.split(":", 1)) for entry in args.leave_out]
+        if any(len(entry) != 2 for entry in leave_out):
+            raise AnalysisError("--leave-out takes PLAN:TASK")
         rows = load_rows(args.rows)
+        filters = {"plans": args.plan, "leave_out": args.leave_out}
         if args.command == "verdict":
-            selection = select(rows, stage=args.stage, plans=args.plan)
+            if args.stage == "scored" and (not args.tasks or args.attempts_per_task is None):
+                # Without them a task that never ran would vanish instead of counting as missing.
+                raise AnalysisError("The scored stage needs --tasks and --attempts-per-task from the pre-registration")
+            selection = select(rows, stage=args.stage, plans=args.plan, leave_out=leave_out)
             report = verdict_report(
                 selection,
                 headline=args.headline,
@@ -953,13 +1028,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             markdown = verdict_markdown(report)
         else:
-            selection = select(rows, stage="calibration", plans=args.plan)
+            selection = select(rows, stage="calibration", plans=args.plan, leave_out=leave_out)
             report = calibrate(selection, args.ladder) | {"kind": "calibration"}
             markdown = calibration_markdown(report)
     except AnalysisError as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
-    write(args.out, report | {"provenance": provenance(args.rows)}, markdown)
+    write(args.out, report | {"filters": filters, "provenance": provenance(args.rows)}, markdown)
     print(args.out / "summary.md")
     return 0
 
