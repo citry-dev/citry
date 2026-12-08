@@ -8,6 +8,13 @@ records the prompt, timing, events, and grades. Claude Code trials also run
 behind their own network filter, with token caps and a check of what Claude
 Code loaded at startup; see [Run Claude Code](#run-claude-code).
 
+The first round of the
+[AI-agent benchmark](../../docs/design/ai_development_benchmarks.md#first-round)
+also runs here: Claude Code adds a feature to a small Django app (a
+starter), built once with Django templates and once with Citry, and hidden
+browser checks count the requirements it breaks. See
+[Run the first round](#run-the-first-round).
+
 The [September 2026 public record](results/2026-09-agent-docs/README.md)
 contains 40 completed runs, their exact prompts, selected measurements and
 grades, and instructions for repeating the procedure. It reports results
@@ -41,6 +48,11 @@ From this directory:
 python run.py build
 python run.py verify
 ```
+
+`build` builds the September image, the proxy image and the first round's
+three images (see [Build the stack images](#build-the-stack-images)), and
+`verify` needs all of them. `--only` takes one or more of `cases`, `proxy`
+and `stacks` to build fewer.
 
 `verify` makes no model calls and uses disposable fake credentials. It tests
 the actual container mounts, login-before-timing order, timeout cleanup,
@@ -297,10 +309,10 @@ the token there. Keep run directories private: they hold full transcripts.
 
 ### Settings each trial gets
 
-A stack is the framework a case is written for (Citry or Django); every
-current case uses Citry. Claude Code reads a managed settings file from
-`/etc/claude-code/`: a
-policy file that no other settings file can override. The harness writes it
+A stack is the framework a starter or case is written for (Citry or
+Django); every September case uses Citry. Claude Code reads a managed
+settings file from `/etc/claude-code/`: a policy file that no other
+settings file can override. The harness writes it
 for each trial and mounts it read-only, beside a read-only directory with
 the proxy certificate.
 
@@ -319,8 +331,8 @@ the proxy certificate.
 | Telemetry | Telemetry, error reporting, auto-update and other non-essential traffic off |
 
 `--setting-sources project` lets Claude Code read a `CLAUDE.md` in the
-workspace, which the per-stack starters will ship (the current starters
-have none). That source would also read `.claude/settings.json`, whose
+workspace. Both first-round starters ship one that holds only
+`@AGENTS.md`; the September cases have none. That source would also read `.claude/settings.json`, whose
 `env` block could point Claude Code at another API address, so the trial
 mounts an empty read-only directory at `/workspace/.claude`: neither the
 starter nor the agent can put a settings file there. `prepare` refuses a
@@ -336,8 +348,13 @@ container on the same network (mitmproxy 12.3.1 with
 | Host | How the proxy handles it |
 |---|---|
 | `api.anthropic.com` | Forwarded without decrypting, so the proxy never sees the token |
-| Citry stack: `citry.dev`, `vuejs.org`, `docs.python.org` | Decrypted and checked per request |
-| Django stack (no case yet): `docs.djangoproject.com`, `htmx.org`, `alpinejs.dev`, `django-htmx.readthedocs.io`, `django-filter.readthedocs.io`, `docs.python.org` | Decrypted and checked per request |
+| Both stacks: `docs.python.org`, `playwright.dev`, `pytest-django.readthedocs.io` | Decrypted and checked per request |
+| Citry stack: `citry.dev`, `vuejs.org`, `docs.djangoproject.com` | Decrypted and checked per request |
+| Django stack: `docs.djangoproject.com`, `htmx.org`, `alpinejs.dev`, `django-htmx.readthedocs.io`, `django-filter.readthedocs.io` | Decrypted and checked per request |
+
+Each first-round starter's `AGENTS.md` links only hosts on its own list,
+and a test checks that. Both starters are Django projects and both link
+the Django, Playwright and pytest-django docs, so both may reach them.
 
 Why the proxy decrypts documentation traffic: `docs.python.org` and
 `docs.djangoproject.com` share a content delivery network with
@@ -461,6 +478,39 @@ Claude Code's own HTTPS requests go through the proxy and trust its
 certificate, as WebFetch's must. WebFetch itself needs a model call, so
 check its requests in the proxy log of your first real trial.
 
+For the first round, `verify` builds a fake `claude` on top of each stack
+image. Before it changes anything, the fake checks that `CLAUDE.md` holds
+`@AGENTS.md`, that the project settings source is on while
+`/workspace/.claude` is empty and read-only, that the workspace has one
+baseline commit and no change, that the container has no mounts besides
+the trial's four, and that the prompt holds the task and names no
+framework. It then applies one of the sample case's patches, adds a new
+text file, a binary file and an ignored database file, and ends one of four
+ways. Each attempt goes through export, grading and its result row:
+
+- It applies the reference patch and finishes (on both stacks): every
+  requirement passes, and the patch holds the new and binary files but not
+  the database file.
+- It applies the list-page-only patch and finishes (Citry stack): exactly
+  that requirement fails, in all three tries.
+- It applies the reference patch and crashes (Django stack), or hangs until
+  the time cap (Citry stack): both are exported and graded in their final
+  state, the crash only after `--agent-caused`.
+
+Further checks grade patches directly:
+
+- A hidden check that tries the internet and DNS reaches only the app, and
+  the app's own container (Citry stack) has no network and only read-only
+  mounts.
+- A check that hangs past the time limit fails only its own requirement.
+- A patch that does not apply fails every requirement, and so does the
+  unchanged starter, where every task requirement fails.
+- `preflight` passes, and `check-cases` passes on the sample case.
+
+`verify` cannot show that Claude Code follows `@AGENTS.md`, or that
+WebFetch reaches each docs host, without a model call; check both in the
+transcript and proxy log of the first real attempt.
+
 ### Isolation gaps
 
 - Anything the agent runs can read the token from Claude Code's process
@@ -472,6 +522,322 @@ check its requests in the proxy log of your first real trial.
   tool, MCP, plugin and skill lists, but not changes to permission rules.
 - The documentation hosts serve their live pages, which can change between
   trials.
+
+## Run the first round
+
+The first round of the
+[benchmark design](../../docs/design/ai_development_benchmarks.md#first-round)
+asks whether a coding agent leaves fewer bugs in a Django app whose pages
+use Citry than in the same app built with Django templates, htmx and
+Alpine.js. The two versions of the app, called starters, live in
+[`starters/`](starters/README.md). Each attempt gives Claude Code one
+starter and one task. Afterwards, hidden browser checks that the agent
+never sees grade the finished app.
+
+A task lists requirements: behaviours it asks for, such as "the project
+list shows the footer". Each hidden check proves one requirement. The
+values the design fixes before any run (the token caps, the seed, how many
+attempts run in each usage window) are in its
+[pre-registration](../../docs/design/ai_development_benchmarks.md#pre-registration),
+so the commands below have no defaults for them.
+
+To run a batch, from a directory of private tasks to result rows, first
+[log in to Claude Code](#log-in-to-claude-code), then:
+
+```sh
+python run.py build --only proxy stacks
+python run.py check-cases --cases-dir ~/private/tasks
+python run.py schedule --cases-dir ~/private/tasks \
+  --case-check runs/check-cases-ID.json --stage pilot \
+  --model claude-sonnet-5-5 --effort medium \
+  --max-input-tokens 12000000 --max-output-tokens 150000 \
+  --attempts-per-task 6 --seed SEED \
+  --attempts-per-window N --window-hours 5
+python run.py execute runs/plan-ID.json
+python run.py report > runs/rows.json
+```
+
+`check-cases` and `schedule` print the record and plan paths that the next
+command takes; `SEED` and `N` come from the pre-registration. Only
+`execute` makes model calls. `--cases-dir sample_cases` runs every step
+except `execute` without any private task.
+
+### Build the stack images
+
+`build --only stacks` builds three images from
+[`stack_image/Dockerfile`](stack_image/Dockerfile):
+
+- `citry-agent-eval-base:local`: Python 3.12, Node.js, Claude Code
+  2.1.327, git and ripgrep, Chromium, every package that both starters pin
+  at the same version (Django, pytest, Playwright, ruff, pyright and the
+  rest), and a separate environment at `/opt/grader` for the hidden checks.
+- `citry-agent-eval-django:local` and `citry-agent-eval-citry:local`: the
+  base plus the rest of that starter's `requirements.lock`.
+
+The build context is a temporary directory with only the Dockerfile,
+[`stack_image/record_versions.py`](stack_image/record_versions.py), both
+starters' lock files, the pins the two locks share, and the acceptance
+suite's own pins. No starter code and no task enters an image. Each image
+writes its packages, its Chromium build and its tool versions to
+`/opt/agent-eval/versions.json`, which every attempt copies.
+
+Every command that prepares or grades an attempt checks that both stack
+images are built on the base image, layer for layer, and every record
+keeps the IDs of all three.
+
+The hidden checks run from `/opt/grader`, the same on both sides, so
+neither starter's packages can change how the checks run. Its pytest and
+Playwright are the versions both starters pin, so the agent's own browser
+tests and the hidden checks use the same Chromium.
+
+### Prepare an attempt
+
+`schedule` prepares every attempt of a batch; `prepare --stack django|citry
+--cases-dir DIR --task NAME` prepares one. Each attempt's directory holds:
+
+- `workspace/`: a copy of the files git tracks in `starters/STACK/`, so a
+  database or cache left in your checkout stays out. Its `CLAUDE.md` holds
+  only `@AGENTS.md`, which Claude Code reads (see
+  [Settings each trial gets](#settings-each-trial-gets)).
+- `prompt.md`: the fixed instructions in
+  [`first_round_prompt.md`](first_round_prompt.md), then the task's
+  `task.md`. Both stacks get the same text. Neither the instructions nor
+  any `task.md` may name a framework; a test and `prepare` check that.
+- `run.json`: the stack, task, model, effort, caps, the three image IDs,
+  and the hashes of the prompt, its template, the starter, the task
+  directory and the grader.
+
+The task's hidden checks and patches stay in the task directory. Nothing
+from it enters the attempt's directory or the agent's container.
+
+Without `--timeout`, an attempt has the design's 25 minutes. For the first
+round, `prepare` and `schedule` refuse to start without
+`--max-input-tokens` and `--max-output-tokens`. The caps count tokens as
+[Time and token caps](#time-and-token-caps) describes.
+
+When an attempt ends, whether it finished, hit a cap or crashed, `run`
+(which `execute` calls) exports the change into `patch/`:
+
+- `changes.patch`: `git diff --binary` of the final workspace against the
+  starter, with new, deleted and binary files;
+- `files.txt`: each changed file and how it changed;
+- `export-warnings.log`: files the export could not read, if any.
+
+The export runs in its own container with no network. It builds a new
+repository from the clean starter and stages the agent's files against it,
+so it never reads the workspace's `.git`, which the agent could have
+rewritten, and the host never runs git on the agent's files. Files that a
+`.gitignore` in the final workspace names (the database, caches) stay out,
+as they would from a commit. A source file the agent lists in a
+`.gitignore` is left out too, so it is not graded.
+
+### Grade an attempt
+
+`execute` grades each attempt after it ends; `grade DIR` grades one.
+
+1. A container from the attempt's stack image, which runs only git,
+   copies the clean starter, applies the patch with `git apply`, and puts
+   back the starter's own `start.sh`, so the agent cannot change how its
+   app starts. Every other file is the agent's, including the models,
+   migrations and fixture data, since a task can need a new field.
+2. A second container from the same image, with no network and no
+   writable folder from the host, copies that tree and runs `start.sh`: a
+   fresh SQLite database, the migrations, the fixture data, and the server
+   on port 8000.
+3. The harness asks for `/login/` inside that container until it answers
+   200, for up to 120 seconds. An app whose process exits, or that does
+   not answer in time, gets two more fresh starts. If none answers, the app
+   did not start.
+4. A third container from the base image shares the app container's
+   network, so the app at `http://127.0.0.1:8000` is the only thing it can
+   reach. It runs the task's hidden checks from `/opt/grader` with the
+   grader's pytest plugin,
+   [`first_round_grader/plugin.py`](first_round_grader/plugin.py). The
+   plugin accepts every browser dialog and records each uncaught browser
+   error against the check that was running. One run of the checks may
+   take 900 seconds; a check that has not finished by then fails.
+5. Every requirement that failed runs twice more, each time on a freshly
+   started app, and fails when it failed in 2 of the 3 tries. A
+   requirement that passed in some tries and failed in others is flaky;
+   the row lists them.
+
+A requirement passes when every check marked with it passed. One more
+requirement, `no-uncaught-browser-errors`, fails when any check saw an
+uncaught exception or unhandled promise rejection (Playwright's
+`pageerror`); console messages do not count. When it fails, the checks
+that saw the errors are the ones run again.
+
+The design counts an app that does not start, or where every page fails,
+as failing every requirement. So does the harness: a patch that does not
+apply, an app that does not start, or an app that fails every task
+requirement fails `no-uncaught-browser-errors` too. The row says which
+(`patch_applied`, `app_started`, `all_failed`).
+
+Checks that do not load, a check without exactly one known requirement
+marker, or a run that writes no report stop grading with an error. Those
+are grader or harness failures, not the agent's.
+
+`execute` grades only the statuses `completed`, `timeout` and `token_cap`.
+Any other status may be the agent's doing (a broken command) or the
+infrastructure's (a usage limit, an outage), so `execute` stops the batch
+and `grade` refuses it. Decide before grading: `grade --agent-caused`
+scores it and marks the row, and `rerun` (below) runs it again. The
+pre-registration will fix which log signals mark an infrastructure
+failure; until then, decide from the status and `stderr.log`.
+
+`grade/result.json` holds every try, and `row.json` the attempt's row.
+
+### Read result rows
+
+`report` prints one row per attempt, graded or not:
+
+| Field | What it holds |
+|---|---|
+| `id`, `task`, `stack`, `model`, `effort` | What ran |
+| `stage`, `plan`, `order`, `block`, `repetition`, `seed` | Which batch it belongs to, and where it ran in it |
+| `status`, `contaminated` | How the attempt ended (see [Run a Claude Code trial](#run-a-claude-code-trial)) |
+| `finished` | The [finished rule](#what-counts-as-finished) |
+| `cap_fired` | Which cap stopped it, if any |
+| `started_at`, `elapsed_seconds` | When it started and how long it ran |
+| `usage` | Tokens per kind |
+| `tokens` | All tokens: input, cache reads, cache writes and output |
+| `graded` | Whether it was graded |
+| `patch`, `patch_applied`, `app_started`, `all_failed` | The export, and whether the app ran |
+| `requirements` | Pass (true) or fail (false) per requirement |
+| `tries` | Each requirement's result in each try |
+| `failed`, `flaky` | The requirements that failed, and those that both passed and failed |
+| `flake_reruns` | How many extra runs grading needed, 0 to 2 |
+| `failed_share` | Failed requirements divided by all requirements; the requirements in one `groups` entry of `case.json` count as one |
+| `rerun_of`, `scored_as_agent_caused` | Whether it reran another attempt, and whether a person scored an unusual status |
+| `images`, `prompt_sha256`, `case_sha256`, `grader_sha256`, `claude_code_version` | What it ran with |
+
+### Write a case directory
+
+The six tasks, their hidden checks and their patches stay private until
+the results are published, so they live outside this repository and are
+passed with `--cases-dir`. Each task is one directory:
+
+```text
+TASK/
+  task.md              the task text, the same for both stacks
+  case.json            requirements, groups and known-bad patches
+  tests/               the hidden checks (pytest and Playwright)
+    conftest.py
+    test_*.py
+  reference/
+    django.patch       a reviewed solution for each stack
+    citry.patch
+  known-bad/
+    django/NAME.patch  patches the checks must reject
+    citry/NAME.patch
+```
+
+`case.json`:
+
+```json
+{
+  "requirements": {
+    "footer-on-project-list": "The project list shows the footer."
+  },
+  "groups": [],
+  "known_bad": {
+    "django": [
+      {"patch": "known-bad/django/list-page-only.patch",
+       "must_fail": ["footer-on-project-page"]}
+    ],
+    "citry": [
+      {"patch": "known-bad/citry/list-page-only.patch",
+       "must_fail": ["footer-on-project-page"]}
+    ]
+  }
+}
+```
+
+- Task directory names and requirement ids are lower-case letters, digits
+  and hyphens.
+- `known_bad` needs at least one patch per stack. `must_fail` names
+  requirements from the list, or `no-uncaught-browser-errors`.
+- `groups` lists requirements that share one root cause; each group counts
+  once in `failed_share`.
+- Each check carries exactly one `@pytest.mark.requirement("ID")`, and
+  each requirement has at least one check.
+- The checks read the app's address from `BASE_URL` and must pass when run
+  alone on a fresh app, because a failed requirement is run again on its
+  own. They leave dialogs and `pageerror` to the grader's plugin.
+- Patches are `git diff --binary` output against the starter, as the
+  export writes them. `grade-patch --cases-dir DIR --task TASK --stack
+  STACK --patch FILE` grades one while you write it.
+- No symbolic links anywhere in the directory.
+
+Every command that reads a task directory stops with a message naming the
+first rule it breaks.
+
+[`sample_cases/footer/`](sample_cases/footer/) is a public example built
+only to test the harness, not one of the six tasks. It asks for a footer
+on every page, with a reference and two known-bad patches per stack: one
+that adds the footer only to the project list, and one that adds a script
+that throws.
+
+### Check cases and starters
+
+`check-cases` grades every task's patches:
+
+- every reference patch must pass every requirement on its stack, with no
+  flaky requirement, once with the attempt's 2 CPUs and once with half a
+  CPU (`--slow-cpus`), so the waiting in the checks also holds on a slow
+  machine, as the design asks;
+- every known-bad patch must fail each requirement it names.
+
+It writes a record with the hashes of the tasks, the starters, the grader
+and the image IDs. `schedule` and `execute` refuse to start unless that
+record passed for the same tasks, starters, images and grader.
+
+Each time `execute` starts attempts, it first runs `preflight`, which you
+can also run on its own:
+
+1. [`starters/test_shared_files.py`](starters/test_shared_files.py): the
+   files both starters share are the same, byte for byte.
+2. `ruff check` and `ruff format --check` on the
+   [acceptance suite](starters/acceptance/README.md), the browser tests
+   every starter must pass.
+3. The acceptance suite against each starter, started fresh as grading
+   starts it, with one new static file added first.
+
+If any of these fails, no attempt starts.
+
+### Order and pace a batch
+
+`schedule` prepares every attempt of a batch at once, without a model
+call: `--attempts-per-task` attempts per task on each stack. It shuffles
+them with `--seed` in blocks that each hold both stacks of one task, so the
+two sides of a task run close in time. Inside each block, the order of the
+two stacks is shuffled too. `--stage` (`calibration`, `pilot` or `scored`)
+goes into every row.
+
+The runs spread over several of the subscription's usage windows, the
+periods after which its usage limit resets. `execute` starts at most
+`--attempts-per-window` attempts in any span of `--window-hours`, counted
+from each attempt's recorded start, and only whole blocks; so the number
+must be a multiple of 2. Run `execute` again in the next window. When the
+budget is used up, it says when the next block can start. A block that a
+stopped batch left half done finishes first.
+
+### Rerun an infrastructure failure
+
+The design gives an attempt that failed for an infrastructure reason (a
+usage limit, an outage, a harness crash, a contaminated start) one logged
+rerun:
+
+```sh
+python run.py rerun runs/ATTEMPT --reason "usage limit reached" \
+  --plan runs/plan-ID.json
+```
+
+The new attempt has the same settings and images, takes the old one's
+place in its block, and records `rerun_of` and the reason. The old
+attempt's start still counts against the usage window. A rerun cannot be
+rerun; if it fails for an infrastructure reason too, the design reports
+the attempt as missing.
 
 ## Prepare the pilot or a larger comparison
 

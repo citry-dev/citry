@@ -105,11 +105,38 @@ def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> 
         _current["nodeid"] = None
 
 
+def write_report(exit_status: int | None = None) -> None:
+    """
+    Write the report now, replacing the last one in one step.
+
+    The report is written after collection and after each check, not only
+    at the end, so a run the harness stops at its time limit still shows
+    which checks finished. A check that never finished has not passed.
+    """
+    checks = {}
+    for nodeid, entry in _checks.items():
+        phases = entry["phases"]
+        # A check passes only when its setup, call and teardown all passed; a
+        # skipped or unfinished check does not count as a pass.
+        passed = phases.get("call") == "passed" and all(value == "passed" for value in phases.values())
+        checks[nodeid] = entry | {"passed": passed}
+    report = {"checks": checks, "collection_errors": _collection_errors, "exit_status": exit_status}
+    temporary = REPORT.with_name(REPORT.name + ".partial")
+    temporary.write_text(json.dumps(report, indent=2) + "\n")
+    temporary.replace(REPORT)
+
+
+def pytest_collection_finish(session: pytest.Session) -> None:  # noqa: ARG001
+    write_report()
+
+
 def pytest_runtest_logreport(report: pytest.TestReport) -> None:
     entry = _checks.setdefault(report.nodeid, {"requirement": None, "phases": {}, "page_errors": []})
     entry["phases"][report.when] = report.outcome
     if report.failed:
         entry.setdefault("failure", report.longreprtext[-4000:])
+    if report.when == "teardown":
+        write_report()
 
 
 def pytest_collectreport(report: pytest.CollectReport) -> None:
@@ -118,16 +145,4 @@ def pytest_collectreport(report: pytest.CollectReport) -> None:
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:  # noqa: ARG001
-    checks = {}
-    for nodeid, entry in _checks.items():
-        phases = entry["phases"]
-        # A check passes only when its setup, call and teardown all passed; a
-        # skipped or unfinished check does not count as a pass.
-        passed = phases.get("call") == "passed" and all(value == "passed" for value in phases.values())
-        checks[nodeid] = entry | {"passed": passed}
-    REPORT.write_text(
-        json.dumps(
-            {"checks": checks, "collection_errors": _collection_errors, "exit_status": int(exitstatus)}, indent=2
-        )
-        + "\n"
-    )
+    write_report(int(exitstatus))

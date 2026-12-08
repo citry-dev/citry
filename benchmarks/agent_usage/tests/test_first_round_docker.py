@@ -216,7 +216,11 @@ class FirstRoundDockerTests(unittest.TestCase):
         manifest = json.loads((directory / "run.json").read_text())
         if manifest["status"] == "agent_error" and model != "claude-smoke-crash":
             self.fail((directory / "stderr.log").read_text())
-        runner.grade(argparse.Namespace(directory=directory, cases_dir=SAMPLE))
+        # A crash may be the agent's doing or the infrastructure's; the test
+        # decides it is the agent's before grading, as a person would.
+        runner.grade(
+            argparse.Namespace(directory=directory, cases_dir=SAMPLE, agent_caused=model == "claude-smoke-crash")
+        )
         return directory, json.loads((directory / "row.json").read_text())
 
     def test_reference_attempt_passes_on_both_stacks(self) -> None:
@@ -240,7 +244,7 @@ class FirstRoundDockerTests(unittest.TestCase):
                 self.assertIn("notes/agent.txt", files)
                 self.assertNotIn("db.sqlite3", files)
                 self.assertIn("GIT binary patch", (directory / "patch/changes.patch").read_text())
-                # The agent's container had only the four mounts #904 gives it.
+                # The agent's container had only the four mounts a trial gives an agent.
                 audit = json.loads((directory / "container.json").read_text())[0]
                 self.assertEqual(
                     {mount["Destination"] for mount in audit["Mounts"]},
@@ -256,6 +260,7 @@ class FirstRoundDockerTests(unittest.TestCase):
     def test_crashed_and_timed_out_attempts_are_graded_in_their_final_state(self) -> None:
         _directory, row = self.attempt("django", "claude-smoke-crash")
         self.assertEqual(row["status"], "agent_error")
+        self.assertTrue(row["scored_as_agent_caused"])
         self.assertFalse(row["finished"])
         self.assertEqual(row["patch"]["status"], "exported")
         self.assertEqual(row["failed"], [])
@@ -301,9 +306,16 @@ class FirstRoundDockerTests(unittest.TestCase):
             out=self.root / f"probe-app-{uuid.uuid4().hex[:6]}",
             name="citry-probe-" + uuid.uuid4().hex[:6],
         )
-        start = first_round.start_app(runner.tools(), suite, "probe")
+        suite.out.mkdir()
+        applied, tree = first_round.apply_patch(runner.tools(), suite)
+        self.assertTrue(applied)
+        start = first_round.start_app(runner.tools(), suite, tree, "probe")
         try:
             self.assertTrue(start["ready"])
+            # Nothing the app runs can write to the host: every mount is read-only.
+            audit = json.loads(runner.docker("inspect", str(start["container"]), capture=True).stdout)[0]
+            self.assertEqual({mount["RW"] for mount in audit["Mounts"]}, {False})
+            self.assertEqual(audit["HostConfig"]["NetworkMode"], "none")
             probe = runner.docker(
                 "exec",
                 str(start["container"]),
@@ -316,6 +328,31 @@ class FirstRoundDockerTests(unittest.TestCase):
             self.assertNotEqual(probe.stdout.strip(), "connected")
         finally:
             runner.tools().remove(str(start["container"]))
+
+    def test_checks_stopped_by_the_time_limit_fail_only_their_requirement(self) -> None:
+        cases = self.root / f"slow-cases-{uuid.uuid4().hex[:6]}"
+        shutil.copytree(SAMPLE, cases)
+        test = cases / "footer/tests/test_footer.py"
+        # The project-page check hangs; the list check before it finishes.
+        test.write_text(
+            test.read_text().replace(
+                '    open_page(owner_page, f"/projects/{PROJECT_ID}/")\n',
+                '    open_page(owner_page, f"/projects/{PROJECT_ID}/")\n    owner_page.wait_for_timeout(600_000)\n',
+            )
+        )
+        grade = first_round.grade_patch(
+            runner.tools(),
+            case=first_round.load_case(cases, "footer"),
+            stack="django",
+            stack_image=self.images["django"],
+            base_image=self.images["base"],
+            patch=first_round.load_case(cases, "footer").reference("django"),
+            out=self.root / f"slow-{uuid.uuid4().hex[:6]}",
+            name="citry-slow-" + uuid.uuid4().hex[:6],
+            tests_timeout=40,
+        )
+        self.assertEqual(grade["failed"], ["footer-on-project-page"])
+        self.assertTrue(grade["runs"][0]["timed_out"])
 
     def test_patch_that_does_not_apply_fails_every_requirement(self) -> None:
         bad = self.root / f"bad-{uuid.uuid4().hex[:6]}.patch"
@@ -336,6 +373,21 @@ class FirstRoundDockerTests(unittest.TestCase):
         self.assertFalse(grade["app_started"])
         self.assertTrue(grade["all_failed"])
         self.assertEqual(grade["failed_share"], 1)
+        # The unchanged starter starts, but every task requirement fails, so
+        # it counts like an app where every page fails.
+        grade = first_round.grade_patch(
+            runner.tools(),
+            case=first_round.load_case(SAMPLE, "footer"),
+            stack="django",
+            stack_image=self.images["django"],
+            base_image=self.images["base"],
+            patch=None,
+            out=self.root / f"empty-{uuid.uuid4().hex[:6]}",
+            name="citry-empty-" + uuid.uuid4().hex[:6],
+        )
+        self.assertTrue(grade["app_started"])
+        self.assertTrue(grade["all_failed"])
+        self.assertTrue(grade["requirements"][first_round.BROWSER_ERRORS]["every_page_failed"])
 
     def test_preflight_and_case_check_pass(self) -> None:
         tools = runner.tools()

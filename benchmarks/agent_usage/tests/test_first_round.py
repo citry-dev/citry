@@ -55,7 +55,7 @@ class StarterTests(unittest.TestCase):
                 files = first_round.starter_files(stack)
                 self.assertEqual((first_round.STARTERS / stack / "CLAUDE.md").read_text().strip(), "@AGENTS.md")
                 self.assertIn("start.sh", files)
-                # #904 hides .claude/ behind an empty read-only mount.
+                # The trial hides .claude/ behind an empty read-only mount.
                 self.assertFalse(any(name.startswith(".claude/") for name in files))
 
     def test_every_linked_docs_host_is_reachable(self) -> None:
@@ -148,7 +148,17 @@ class CaseTests(unittest.TestCase):
         def symbolic_link(case: Path) -> None:
             (case / "tests/link.py").symlink_to("/etc/hostname")
 
-        for change in (missing_reference, unknown_requirement, no_known_bad, reserved_name, symbolic_link):
+        def task_names_a_framework(case: Path) -> None:
+            (case / "task.md").write_text("Add a footer with an htmx swap.")
+
+        for change in (
+            missing_reference,
+            unknown_requirement,
+            no_known_bad,
+            reserved_name,
+            symbolic_link,
+            task_names_a_framework,
+        ):
             with self.subTest(change=change.__name__), tempfile.TemporaryDirectory() as temporary:
                 cases = self.copy_sample(temporary)
                 change(cases / "footer")
@@ -216,9 +226,10 @@ class ScoringTests(unittest.TestCase):
         self.assertEqual([name for name, result in results.items() if result["flaky"]], ["b", "c"])
 
     def test_outcomes_per_requirement_and_browser_errors(self) -> None:
+        done = {"setup": "passed", "call": "passed", "teardown": "passed"}
         report = self.report(
-            one={"requirement": "footer-on-project-list", "passed": True, "page_errors": ["boom"]},
-            two={"requirement": "footer-on-project-page", "passed": False, "page_errors": []},
+            one={"requirement": "footer-on-project-list", "passed": True, "page_errors": ["boom"], "phases": done},
+            two={"requirement": "footer-on-project-page", "passed": False, "page_errors": [], "phases": done},
         )
         outcomes = first_round.requirement_outcomes(report, self.case, full_run=True)
         self.assertEqual(
@@ -228,12 +239,36 @@ class ScoringTests(unittest.TestCase):
         rerun = first_round.checks_for(report, {"footer-on-project-page", first_round.BROWSER_ERRORS})
         self.assertEqual(rerun, ["one", "two"])
 
+    def test_run_stopped_by_the_time_limit(self) -> None:
+        # The plugin wrote the report after collection; the first check
+        # finished, the second never did.
+        report = self.report(
+            one={
+                "requirement": "footer-on-project-list",
+                "passed": True,
+                "page_errors": [],
+                "phases": {"setup": "passed", "call": "passed", "teardown": "passed"},
+            },
+            two={"requirement": "footer-on-project-page", "passed": False, "page_errors": [], "phases": {}},
+        ) | {"timed_out": True, "found": True}
+        outcomes = first_round.requirement_outcomes(report, self.case, full_run=True)
+        self.assertEqual(outcomes["footer-on-project-page"], False)
+        self.assertEqual(outcomes["footer-on-project-list"], True)
+        self.assertEqual(outcomes[first_round.BROWSER_ERRORS], True)
+        # A rerun in which no check finished cannot pass the browser requirement.
+        unfinished = self.report(
+            two={"requirement": "footer-on-project-page", "passed": False, "page_errors": [], "phases": {}}
+        )
+        outcomes = first_round.requirement_outcomes(unfinished, self.case, full_run=False)
+        self.assertEqual(outcomes[first_round.BROWSER_ERRORS], False)
+
     def test_broken_checks_are_a_grader_error(self) -> None:
         bad = {
             "no marker": self.report(one={"requirement": None, "passed": True}),
             "unknown": self.report(one={"requirement": "other", "passed": True}),
             "uncovered": self.report(one={"requirement": "footer-on-project-list", "passed": True}),
             "not loaded": {"checks": {}, "collection_errors": ["test_x.py: SyntaxError"]},
+            "no report": {"checks": {}, "collection_errors": [], "found": False},
         }
         for name, report in bad.items():
             with self.subTest(name=name), self.assertRaises(first_round.GraderError):
@@ -288,6 +323,47 @@ class PrepareTests(unittest.TestCase):
                 with self.subTest(change=change), self.assertRaises((ValueError, FileNotFoundError)):
                     runner.prepare_first_round(options(Path(temporary), **change), images=IMAGES)
 
+    def test_rerun_takes_the_old_attempts_place_once(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary, patch.object(runner, "image_id", return_value="sha256:proxy"):
+            old = runner.prepare_first_round(options(Path(temporary)), images=IMAGES)
+            path, manifest = runner.load_run(old)
+            manifest.update(status="agent_error", started_at="2026-12-08T10:00:00+00:00", block=1, stage="scored")
+            runner.write_json(path / "run.json", manifest)
+            plan = Path(temporary) / "plan.json"
+            plan.write_text(json.dumps({"blocks": [[str(old), "other"]], "runs": [str(old), "other"]}))
+            arguments = argparse.Namespace(directory=old, reason="usage limit reached", plan=plan)
+            runner.rerun(arguments)
+            batch = json.loads(plan.read_text())
+            new = Path(batch["blocks"][0][0])
+            self.assertNotEqual(new, old)
+            self.assertEqual(batch["replaced"], [str(old)])
+            fresh = json.loads((new / "run.json").read_text())
+            self.assertEqual((fresh["status"], fresh["rerun_of"], fresh["block"]), ("prepared", manifest["id"], 1))
+            self.assertEqual((fresh["stage"], fresh["images"]), ("scored", IMAGES))
+            # The old attempt's start still counts against the usage window.
+            manifests = {str(new): fresh, "other": {"status": "prepared"}}
+            now = datetime(2026, 12, 8, 11, tzinfo=timezone.utc)
+            window = {"window_hours": 5, "attempts_per_window": 2, "blocks": batch["blocks"]}
+            with self.assertRaises(ValueError):
+                runner.next_blocks(window, manifests, now, [json.loads((old / "run.json").read_text())])
+            # Only one rerun, and none of a rerun.
+            with self.assertRaises(ValueError):
+                runner.rerun(arguments)
+            path, fresh = runner.load_run(new)
+            fresh["status"] = "agent_error"
+            runner.write_json(path / "run.json", fresh)
+            with self.assertRaises(ValueError):
+                runner.rerun(argparse.Namespace(directory=new, reason="again", plan=None))
+
+    def test_grade_refuses_an_undecided_status(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary, patch.object(runner, "image_id", return_value="sha256:proxy"):
+            directory = runner.prepare_first_round(options(Path(temporary)), images=IMAGES)
+            path, manifest = runner.load_run(directory)
+            manifest["status"] = "agent_error"
+            runner.write_json(path / "run.json", manifest)
+            with self.assertRaisesRegex(ValueError, "--agent-caused"):
+                runner.grade(argparse.Namespace(directory=directory, cases_dir=SAMPLE, agent_caused=False))
+
     def test_row_counts_every_token_kind(self) -> None:
         manifest = {
             "id": "x",
@@ -312,6 +388,8 @@ class PrepareTests(unittest.TestCase):
             "images": IMAGES,
             "grader_sha256": first_round.grader_hash(),
             "cases": {"footer": {"sha256": case.sha256}},
+            "starters": first_round.starter_hashes(),
+            "slow_cpus": "0.5",
         }
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "check.json"
@@ -322,6 +400,8 @@ class PrepareTests(unittest.TestCase):
                 {"images": IMAGES | {"citry": "sha256:other"}},
                 {"grader_sha256": "other"},
                 {"cases": {"footer": {"sha256": "other"}}},
+                {"starters": {"django": "other", "citry": "other"}},
+                {"slow_cpus": None},
             ):
                 with self.subTest(change=change):
                     path.write_text(json.dumps(record | change))
