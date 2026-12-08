@@ -183,6 +183,10 @@ exclude = [
     # and its cases contain deliberate mistakes.
     "benchmarks/errors/frameworks",
     "benchmarks/errors/cases",
+    # The agent benchmark's starter apps are separate projects checked with
+    # their own settings (each starter's pyproject.toml); the acceptance suite
+    # beside them follows the Django starter's settings.
+    "benchmarks/agent_usage/starters",
     "packages/py/citry_core/tests/benchmark*.py",
     # The snippets in docs_site are read as source and shown to a reader, so their
     # shape follows what the page needs to explain rather than house style.
@@ -451,6 +455,8 @@ exclude = [
     # Deliberate mistakes would otherwise fill every editor's Problems panel.
     "benchmarks/errors/frameworks",
     "benchmarks/errors/cases",
+    # Separate projects, checked with their own settings.
+    "benchmarks/agent_usage/starters",
 ]
 
 [tool.pytest.ini_options]

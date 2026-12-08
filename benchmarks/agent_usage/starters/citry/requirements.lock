@@ -1,0 +1,67 @@
+# Generated from requirements.in with:
+#   uv pip compile requirements.in --python-version 3.12 \
+#     --exclude-newer 2026-11-15 \
+#     --exclude-newer-package citry=2026-11-26 \
+#     --exclude-newer-package citry-core=2026-11-26 \
+#     --no-header -o requirements.lock
+# Citry 1.3.0 (2026-11-25) and the citry-core 2.1.2 it pins (2026-11-19)
+# came out after the 2026-11-15 cut-off, so only those two may be newer.
+asgiref==3.13.0
+    # via django
+citry==1.3.0
+    # via -r requirements.in
+citry-core==2.1.2
+    # via citry
+django==6.1.3
+    # via -r requirements.in
+django-types==0.24.0
+    # via -r requirements.in
+greenlet==3.5.6
+    # via playwright
+iniconfig==2.3.1
+    # via pytest
+markupsafe==3.0.4
+    # via citry
+nodeenv==1.12.0
+    # via pyright
+nodejs-wheel-binaries==24.19.0
+    # via pyright
+packaging==26.3
+    # via pytest
+playwright==1.65.2
+    # via
+    #   -r requirements.in
+    #   pytest-playwright
+pluggy==1.7.0
+    # via pytest
+pygments==2.21.0
+    # via pytest
+pyright==1.1.414
+    # via -r requirements.in
+pytest==9.2.0
+    # via
+    #   -r requirements.in
+    #   pytest-django
+    #   pytest-playwright
+pytest-django==4.14.0
+    # via -r requirements.in
+pytest-playwright==0.10.0
+    # via -r requirements.in
+python-slugify==9.1.3
+    # via pytest-playwright
+ruff==0.17.5
+    # via -r requirements.in
+sqlparse==0.6.1
+    # via django
+text-unidecode==1.3
+    # via python-slugify
+types-psycopg2==2.9.21.20261030
+    # via django-types
+typing-extensions==4.16.0
+    # via
+    #   citry
+    #   pyright
+tzdata==2026.6
+    # via citry
+wrapt==2.5.2
+    # via citry
