@@ -19,7 +19,7 @@ calls these pieces from its commands:
   the starter, start the app with the starter's own `start.sh`, wait until
   it answers, and run the hidden checks with no network. A requirement that
   fails is run twice more and fails when it failed in 2 of 3 tries (the
-  design's rule for flaky checks);
+  design's rule for flaky requirements);
 - the checks that run before any attempt (`preflight`, `check_cases`).
 
 Docker calls go through the `Tools` object run.py passes in, so the pure
@@ -72,9 +72,11 @@ START_ATTEMPTS = 3
 # slow machine without letting a hung app stall the batch.
 READY_TIMEOUT_SECONDS = 120
 READY_PATH = "/login/"
+# A page load answered with this status or higher failed.
+HTTP_ERROR = 400
 APP_PORT = 8000
 # The CPU share check-cases grades every reference patch with a second time,
-# to show that the checks' waiting holds on a slow machine.
+# to show that the hidden checks still pass on a slow machine.
 SLOW_CPUS = "0.5"
 # One run of the hidden checks may take this long before it is stopped. The
 # checks that finished keep their results; every requirement without a
@@ -381,6 +383,24 @@ def requirement_outcomes(report: dict, case: Case, *, full_run: bool) -> dict[st
     # that the pages are free of errors.
     outcomes[BROWSER_ERRORS] = finished > 0 and not browser_errors
     return outcomes
+
+
+def every_page_failed(report: dict) -> bool:
+    """
+    Tell whether every page the first run loaded failed, apart from the login page.
+
+    The design scores such an app like one that does not start. The login
+    page is left out because it answered before the checks began, and a
+    run that loaded no other page at all does not count: there is nothing
+    to judge it by.
+    """
+    statuses = [
+        page["status"]
+        for check in report.get("checks", {}).values()
+        for page in check.get("pages", [])
+        if page.get("path") != READY_PATH
+    ]
+    return bool(statuses) and all(status >= HTTP_ERROR for status in statuses)
 
 
 def checks_for(report: dict, requirements: set[str]) -> list[str]:
@@ -763,8 +783,8 @@ def grade_patch(
     The first run holds every check. Each requirement that failed is run
     twice more, each time on a freshly started app, and fails when it failed
     in 2 of the 3 tries. A patch that does not apply, an app that never
-    answers, or an app where every task requirement fails (every page
-    fails), fails every requirement.
+    answers, or an app where every page but the login page failed fails
+    every requirement.
     """
     out.mkdir(parents=True, exist_ok=False)
     suite = Suite(
@@ -819,12 +839,12 @@ def grade_patch(
                 # requirement it was to check.
                 tries[requirement].append(rerun_outcomes.get(requirement, False))
     results = final_results(tries)
-    if all(not results[requirement]["passed"] for requirement in case.requirements):
+    record["every_page_failed"] = report is not None and every_page_failed(report)
+    if record["every_page_failed"]:
         # The design scores an app "where every page fails" like one that
-        # does not start. When every task requirement failed, a page that
-        # never rendered could not raise a browser error either, so that
-        # requirement fails too.
-        results[BROWSER_ERRORS] = results[BROWSER_ERRORS] | {"passed": False, "every_page_failed": True}
+        # does not start: every requirement fails, including the browser
+        # one, which a page that never rendered cannot have failed.
+        results = {requirement: result | {"passed": False} for requirement, result in results.items()}
     record.update(
         requirements=results,
         failed=sorted(requirement for requirement, result in results.items() if not result["passed"]),

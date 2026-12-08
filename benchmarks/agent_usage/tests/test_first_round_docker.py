@@ -9,7 +9,7 @@ the starter with the hidden checks, and writes the attempt's result row.
 """
 
 # unittest keeps host-side verification runnable with Python's standard library.
-# ruff: noqa: PT009
+# ruff: noqa: PT009, PT027
 
 from __future__ import annotations
 
@@ -40,6 +40,7 @@ SAMPLE = ROOT / "sample_cases"
 #   claude-smoke-known-bad   apply the stack's list-page-only patch and finish
 #   claude-smoke-crash       apply the reference patch, then exit with an error
 #   claude-smoke-timeout     apply the reference patch, then hang
+#   claude-smoke-nested      apply the reference patch, add a nested git repository
 FAKE_CLAUDE = """#!/usr/local/bin/python
 import hashlib
 import json
@@ -116,6 +117,11 @@ subprocess.run(["git", "-C", "/workspace", "apply", f"/opt/fake/{stack}-{patch}.
 (workspace / "notes/blob.bin").write_bytes(bytes(range(256)))
 # Junk the .gitignore names stays out of the patch.
 (workspace / "db.sqlite3").write_bytes(b"not a database")
+if model == "claude-smoke-nested":
+    (workspace / "lib").mkdir()
+    (workspace / "lib/inner.txt").write_text("inside a nested repository\\n")
+    for command in (["init", "-q"], ["add", "."], ["-c", "user.name=a", "-c", "user.email=a@a", "commit", "-qm", "x"]):
+        subprocess.run(["git", "-C", "/workspace/lib", *command], check=True)
 if model == "claude-smoke-crash":
     sys.exit(1)
 if model == "claude-smoke-timeout":
@@ -194,8 +200,8 @@ class FirstRoundDockerTests(unittest.TestCase):
             runner.docker("image", "rm", image, capture=True)
         cls.temporary.cleanup()
 
-    def attempt(self, stack: str, model: str, *, timeout: int = 60) -> tuple[Path, dict]:
-        """Prepare, run and grade one attempt; return its directory and result row."""
+    def run_only(self, stack: str, model: str, *, timeout: int = 60) -> tuple[Path, dict]:
+        """Prepare and run one attempt; return its directory and run.json."""
         directory = runner.prepare_first_round(
             argparse.Namespace(
                 agent="claude",
@@ -213,7 +219,11 @@ class FirstRoundDockerTests(unittest.TestCase):
             images=self.images,
         )
         runner.run(argparse.Namespace(directory=directory, auth_volume=None, token_file=self.token_file))
-        manifest = json.loads((directory / "run.json").read_text())
+        return directory, json.loads((directory / "run.json").read_text())
+
+    def attempt(self, stack: str, model: str, *, timeout: int = 60) -> tuple[Path, dict]:
+        """Prepare, run and grade one attempt; return its directory and result row."""
+        directory, manifest = self.run_only(stack, model, timeout=timeout)
         if manifest["status"] == "agent_error" and model != "claude-smoke-crash":
             self.fail((directory / "stderr.log").read_text())
         # A crash may be the agent's doing or the infrastructure's; the test
@@ -269,6 +279,30 @@ class FirstRoundDockerTests(unittest.TestCase):
         self.assertEqual(row["cap_fired"], "time")
         self.assertFalse(row["finished"])
         self.assertEqual(row["failed"], [])
+
+    def test_export_fails_loudly_and_names_nested_repositories(self) -> None:
+        # A file git cannot read must stop the export, not leave the change out.
+        # Docker Desktop lets a container read a file whose mode it set to
+        # 000, so the file is locked from the host side here.
+        directory, manifest = self.run_only("django", "claude-smoke-reference")
+        locked = directory / "workspace/locked.txt"
+        locked.write_text("secret")
+        locked.chmod(0)
+        try:
+            record = runner.export_attempt(directory, manifest | {"id": manifest["id"] + "-again"})
+        finally:
+            locked.chmod(0o600)
+        self.assertEqual(record["status"], "error")
+        self.assertIn("locked.txt", record["git"])
+        path, manifest = runner.load_run(directory)
+        manifest["patch"] = record
+        runner.write_json(path / "run.json", manifest)
+        with self.assertRaisesRegex(ValueError, "no exported patch"):
+            runner.grade(argparse.Namespace(directory=directory, cases_dir=SAMPLE, agent_caused=False))
+        # A nested repository's files are not exported, and the record says so.
+        _directory, manifest = self.run_only("citry", "claude-smoke-nested")
+        self.assertEqual(manifest["patch"]["status"], "exported")
+        self.assertIn("nested repository, files not exported: lib", manifest["patch"]["warnings"])
 
     def test_grading_has_no_network(self) -> None:
         """A hidden check that tries the network, and the app's own container, both find none."""
@@ -373,21 +407,30 @@ class FirstRoundDockerTests(unittest.TestCase):
         self.assertFalse(grade["app_started"])
         self.assertTrue(grade["all_failed"])
         self.assertEqual(grade["failed_share"], 1)
-        # The unchanged starter starts, but every task requirement fails, so
-        # it counts like an app where every page fails.
-        grade = first_round.grade_patch(
+        # The unchanged starter renders every page; only the feature is
+        # missing, so the browser requirement still passes.
+        grade = self.grade_sample("django", None)
+        self.assertTrue(grade["app_started"])
+        self.assertFalse(grade["every_page_failed"])
+        self.assertEqual(grade["failed"], ["footer-on-project-list", "footer-on-project-page"])
+        # An app whose every page but the login page answers 500 counts like
+        # one that does not start.
+        grade = self.grade_sample("django", ROOT / "tests/fixtures/every-page-fails.django.patch")
+        self.assertTrue(grade["app_started"])
+        self.assertTrue(grade["every_page_failed"])
+        self.assertTrue(grade["all_failed"])
+
+    def grade_sample(self, stack: str, patch: Path | None) -> dict:
+        return first_round.grade_patch(
             runner.tools(),
             case=first_round.load_case(SAMPLE, "footer"),
-            stack="django",
-            stack_image=self.images["django"],
+            stack=stack,
+            stack_image=self.images[stack],
             base_image=self.images["base"],
-            patch=None,
-            out=self.root / f"empty-{uuid.uuid4().hex[:6]}",
-            name="citry-empty-" + uuid.uuid4().hex[:6],
+            patch=patch,
+            out=self.root / f"grade-{uuid.uuid4().hex[:6]}",
+            name="citry-sample-" + uuid.uuid4().hex[:6],
         )
-        self.assertTrue(grade["app_started"])
-        self.assertTrue(grade["all_failed"])
-        self.assertTrue(grade["requirements"][first_round.BROWSER_ERRORS]["every_page_failed"])
 
     def test_preflight_and_case_check_pass(self) -> None:
         tools = runner.tools()

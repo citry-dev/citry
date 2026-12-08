@@ -114,6 +114,10 @@ def bind(path: Path, target: str, *, readonly: bool = False) -> list[str]:
     return ["--mount", f"type=bind,src={source},dst={target}" + (",readonly" if readonly else "")]
 
 
+# The CPUs an attempt and its grading get; check-cases grades again with fewer.
+TRIAL_CPUS = 2
+
+
 def limits() -> list[str]:
     # Docker owns the execution boundary; no host socket or home is mounted.
     return [
@@ -122,7 +126,7 @@ def limits() -> list[str]:
         "--security-opt=no-new-privileges",
         "--pids-limit=512",
         "--memory=4g",
-        "--cpus=2",
+        f"--cpus={TRIAL_CPUS}",
         "--shm-size=256m",
         "--read-only",
         "--tmpfs=/tmp:rw,exec,mode=1777",
@@ -274,6 +278,7 @@ def prepare(args: argparse.Namespace) -> Path:
 
 
 def image_layers(image: str) -> list[str]:
+    """List an image's layers, so a stack image can be checked to start with the base image's layers."""
     output = docker("image", "inspect", image, "--format", "{{json .RootFS.Layers}}", capture=True).stdout
     return json.loads(output)
 
@@ -843,7 +848,10 @@ def export_attempt(directory: Path, manifest: dict) -> dict:
             starter_sha256=manifest["starter_sha256"],
         )
     except (subprocess.CalledProcessError, OSError, ValueError) as error:
-        return {"status": "error", "error": f"{type(error).__name__}: {str(error)[:500]}"}
+        # git's own message says which file it could not read.
+        log = directory / "patch/export-warnings.log"
+        detail = log.read_text(errors="replace")[-1000:] if log.is_file() and not log.is_symlink() else ""
+        return {"status": "error", "error": f"{type(error).__name__}: {str(error)[:500]}", "git": detail}
 
 
 def run_claude(args: argparse.Namespace, directory: Path, manifest: dict) -> None:
@@ -1132,8 +1140,8 @@ def grade_first_round(args: argparse.Namespace, directory: Path, manifest: dict)
         raise ValueError("A contaminated attempt is kept for inspection but not scored")
     if manifest["status"] not in SCORED_STATUSES:
         # Any other ending may be the agent's doing or the infrastructure's.
-        # Deciding that before the grade is known keeps the decision from
-        # depending on the result, so it is a flag here and a field in the row.
+        # Deciding before the grade is known keeps the choice from depending
+        # on the result, so it is a flag, and the row records it.
         if not getattr(args, "agent_caused", False):
             raise ValueError(
                 f"Status {manifest['status']!r} may be an infrastructure failure. Decide before grading: "
@@ -1164,7 +1172,7 @@ def grade_first_round(args: argparse.Namespace, directory: Path, manifest: dict)
         starter_sha256=manifest["starter_sha256"],
     )
     record["graded_at"] = stamp()
-    # run.py holds the part of grading that turns the record into a row.
+    # The row is built by run.py, so the record names the run.py that built it.
     record["runner_sha256"] = digest(Path(__file__))
     write_json(directory / "grade/result.json", record)
     row = result_row(manifest, record)
@@ -1290,8 +1298,10 @@ def check_case_record(path: Path, tasks: list[str], cases_dir: Path, images: dic
         raise ValueError(f"{path} checked another grader; run check-cases again")
     if record.get("starters") != first_round.starter_hashes():
         raise ValueError(f"{path} checked other starters; run check-cases again")
-    if not record.get("slow_cpus"):
-        raise ValueError(f"{path} did not grade the reference patches on a slow machine; run check-cases again")
+    if not record.get("slow_cpus") or float(record["slow_cpus"]) >= TRIAL_CPUS:
+        raise ValueError(
+            f"{path} did not grade the reference patches with fewer than {TRIAL_CPUS} CPUs; run check-cases again"
+        )
     for task in tasks:
         checked = record.get("cases", {}).get(task, {}).get("sha256")
         if checked != first_round.load_case(cases_dir, task).sha256:
@@ -1473,6 +1483,9 @@ def rerun(args: argparse.Namespace) -> None:
         raise ValueError("rerun is for first-round attempts")
     if manifest["status"] in {"prepared", "running"}:
         raise ValueError("This attempt has not ended")
+    if (directory / "grade").exists():
+        # The design decides on a rerun before anyone sees the grade.
+        raise ValueError("This attempt was already graded, so it cannot be rerun")
     if manifest.get("rerun_of"):
         raise ValueError("This attempt is already a rerun; the design reports it as missing")
     if manifest.get("rerun_by"):

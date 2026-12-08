@@ -8,6 +8,8 @@ task's own checks need not do them:
 - record each uncaught browser error (Playwright's `pageerror`) against the
   check that was running, without failing that check: an uncaught error is
   a requirement of its own, scored by the harness;
+- record the HTTP status of each page a check loads, so the harness can
+  tell an app where every page fails from one that lacks a feature;
 - write one JSON report with each check's outcome and requirement id.
 
 A task's checks must leave dialogs and `pageerror` to this plugin.
@@ -19,6 +21,7 @@ import json
 import os
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 from playwright.sync_api import Browser, BrowserContext, Page
@@ -44,9 +47,20 @@ def _accept(dialog: Any) -> None:
     dialog.accept()
 
 
+def _on_response(page: Page, response: Any) -> None:
+    # Only a page load in the main frame counts; scripts, styles and
+    # background requests do not.
+    if not response.request.is_navigation_request() or response.frame != page.main_frame:
+        return
+    nodeid = _current["nodeid"] or "<outside a check>"
+    entry = _checks.setdefault(nodeid, {"requirement": None, "phases": {}, "page_errors": []})
+    entry.setdefault("pages", []).append({"path": urlsplit(response.url).path, "status": response.status})
+
+
 def watch(page: Page) -> None:
     page.on("pageerror", _on_page_error)
     page.on("dialog", _accept)
+    page.on("response", lambda response: _on_response(page, response))
 
 
 def _watch_context(context: BrowserContext) -> BrowserContext:

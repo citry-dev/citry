@@ -20,6 +20,8 @@ fi
 
 # The starter's own start command, whatever the patch did to start.sh: the
 # agent cannot change how its app is started.
+# rm first: the patch may have made start.sh a link or a folder.
+rm -rf ./start.sh
 cp /starter/start.sh ./start.sh
 
 # The acceptance suite checks that a newly added static file is served.

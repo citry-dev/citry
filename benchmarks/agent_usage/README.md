@@ -332,8 +332,9 @@ the proxy certificate.
 
 `--setting-sources project` lets Claude Code read a `CLAUDE.md` in the
 workspace. Both first-round starters ship one that holds only
-`@AGENTS.md`; the September cases have none. That source would also read `.claude/settings.json`, whose
-`env` block could point Claude Code at another API address, so the trial
+`@AGENTS.md`; the September cases have none. That source would also read
+`.claude/settings.json`, whose `env` block could point Claude Code at
+another API address, so the trial
 mounts an empty read-only directory at `/workspace/.claude`: neither the
 starter nor the agent can put a settings file there. `prepare` refuses a
 starter that has a `.claude` directory.
@@ -479,23 +480,29 @@ certificate, as WebFetch's must. WebFetch itself needs a model call, so
 check its requests in the proxy log of your first real trial.
 
 For the first round, `verify` builds a fake `claude` on top of each stack
-image. Before it changes anything, the fake checks that `CLAUDE.md` holds
-`@AGENTS.md`, that the project settings source is on while
-`/workspace/.claude` is empty and read-only, that the workspace has one
-baseline commit and no change, that the container has no mounts besides
-the trial's four, and that the prompt holds the task and names no
-framework. It then applies one of the sample case's patches, adds a new
-text file, a binary file and an ignored database file, and ends one of four
-ways. Each attempt goes through export, grading and its result row:
+image. Before it changes anything, the fake checks that:
 
-- It applies the reference patch and finishes (on both stacks): every
+- `CLAUDE.md` holds `@AGENTS.md`, and the project settings source is on
+  while `/workspace/.claude` is empty and read-only;
+- the workspace has one baseline commit and no change;
+- the container has no mounts besides the trial's four;
+- the prompt holds the task and names no framework.
+
+It then applies one of the sample case's patches, adds a new text file, a
+binary file and an ignored database file, and ends in one of these ways.
+Each attempt goes through export, grading and its result row:
+
+- It applies the reference patch and finishes (both stacks): every
   requirement passes, and the patch holds the new and binary files but not
   the database file.
 - It applies the list-page-only patch and finishes (Citry stack): exactly
   that requirement fails, in all three tries.
 - It applies the reference patch and crashes (Django stack), or hangs until
   the time cap (Citry stack): both are exported and graded in their final
-  state, the crash only after `--agent-caused`.
+  state. `grade` refuses the crash until `--agent-caused` is given.
+- It adds a nested git repository (Citry stack): the export names it in
+  its warnings. A file locked from the host side makes a second export of
+  a finished attempt fail, and `grade` then refuses the attempt.
 
 Further checks grade patches directly:
 
@@ -503,8 +510,9 @@ Further checks grade patches directly:
   the app's own container (Citry stack) has no network and only read-only
   mounts.
 - A check that hangs past the time limit fails only its own requirement.
-- A patch that does not apply fails every requirement, and so does the
-  unchanged starter, where every task requirement fails.
+- A patch that does not apply fails every requirement, and so does a
+  patch that makes every page but the login page answer 500. The unchanged
+  starter fails only the task's requirements.
 - `preflight` passes, and `check-cases` passes on the sample case.
 
 `verify` cannot show that Claude Code follows `@AGENTS.md`, or that
@@ -559,7 +567,7 @@ python run.py report > runs/rows.json
 
 `check-cases` and `schedule` print the record and plan paths that the next
 command takes; `SEED` and `N` come from the pre-registration. Only
-`execute` makes model calls. `--cases-dir sample_cases` runs every step
+`execute` (through `run`) makes model calls. `--cases-dir sample_cases` runs every step
 except `execute` without any private task.
 
 ### Build the stack images
@@ -581,9 +589,9 @@ suite's own pins. No starter code and no task enters an image. Each image
 writes its packages, its Chromium build and its tool versions to
 `/opt/agent-eval/versions.json`, which every attempt copies.
 
-Every command that prepares or grades an attempt checks that both stack
-images are built on the base image, layer for layer, and every record
-keeps the IDs of all three.
+`prepare`, `schedule`, `check-cases`, `preflight` and `grade-patch` check
+that both stack images are built on the base image, layer for layer, and
+every record keeps the IDs of all three.
 
 The hidden checks run from `/opt/grader`, the same on both sides, so
 neither starter's packages can change how the checks run. Its pytest and
@@ -592,8 +600,16 @@ tests and the hidden checks use the same Chromium.
 
 ### Prepare an attempt
 
-`schedule` prepares every attempt of a batch; `prepare --stack django|citry
---cases-dir DIR --task NAME` prepares one. Each attempt's directory holds:
+`schedule` prepares every attempt of a batch, and `prepare` prepares one:
+
+```sh
+python run.py prepare --agent claude --stack django \
+  --cases-dir sample_cases --task footer \
+  --model claude-sonnet-5-5 --effort medium \
+  --max-input-tokens 12000000 --max-output-tokens 150000
+```
+
+Each attempt's directory holds:
 
 - `workspace/`: a copy of the files git tracks in `starters/STACK/`, so a
   database or cache left in your checkout stays out. Its `CLAUDE.md` holds
@@ -605,7 +621,9 @@ tests and the hidden checks use the same Chromium.
   any `task.md` may name a framework; a test and `prepare` check that.
 - `run.json`: the stack, task, model, effort, caps, the three image IDs,
   and the hashes of the prompt, its template, the starter, the task
-  directory and the grader.
+  directory and the grader. The export and grading copy the starter from
+  the checkout again, and stop if it no longer matches its hash: grade
+  from the checkout the attempt was prepared in.
 
 The task's hidden checks and patches stay in the task directory. Nothing
 from it enters the attempt's directory or the agent's container.
@@ -629,7 +647,11 @@ so it never reads the workspace's `.git`, which the agent could have
 rewritten, and the host never runs git on the agent's files. Files that a
 `.gitignore` in the final workspace names (the database, caches) stay out,
 as they would from a commit. A source file the agent lists in a
-`.gitignore` is left out too, so it is not graded.
+`.gitignore` is left out too, so it is not graded, and so are the files of
+a folder that holds its own `.git`; `export-warnings.log` names each such
+folder. If git cannot read a file, the export fails rather than leave the
+file out, and the attempt cannot be graded (see `patch.status` in
+`run.json`).
 
 ### Grade an attempt
 
@@ -652,14 +674,16 @@ as they would from a commit. A source file the agent lists in a
    network, so the app at `http://127.0.0.1:8000` is the only thing it can
    reach. It runs the task's hidden checks from `/opt/grader` with the
    grader's pytest plugin,
-   [`first_round_grader/plugin.py`](first_round_grader/plugin.py). The
-   plugin accepts every browser dialog and records each uncaught browser
-   error against the check that was running. One run of the checks may
-   take 900 seconds; a check that has not finished by then fails.
+   [`first_round_grader/plugin.py`](first_round_grader/plugin.py), which
+   accepts every browser dialog and records each uncaught browser error
+   and each page load.
 5. Every requirement that failed runs twice more, each time on a freshly
    started app, and fails when it failed in 2 of the 3 tries. A
    requirement that passed in some tries and failed in others is flaky;
    the row lists them.
+
+One run of the checks may take 900 seconds; a check that has not finished
+by then fails, and the checks that finished keep their results.
 
 A requirement passes when every check marked with it passed. One more
 requirement, `no-uncaught-browser-errors`, fails when any check saw an
@@ -668,10 +692,10 @@ uncaught exception or unhandled promise rejection (Playwright's
 that saw the errors are the ones run again.
 
 The design counts an app that does not start, or where every page fails,
-as failing every requirement. So does the harness: a patch that does not
-apply, an app that does not start, or an app that fails every task
-requirement fails `no-uncaught-browser-errors` too. The row says which
-(`patch_applied`, `app_started`, `all_failed`).
+as failing every requirement. So does the harness, for a patch that does
+not apply, an app that does not start, and an app where every page the
+checks loaded, apart from the login page, answered with an HTTP error. The
+row says which (`patch_applied`, `app_started`, `every_page_failed`).
 
 Checks that do not load, a check without exactly one known requirement
 marker, or a run that writes no report stop grading with an error. Those
@@ -681,9 +705,10 @@ are grader or harness failures, not the agent's.
 Any other status may be the agent's doing (a broken command) or the
 infrastructure's (a usage limit, an outage), so `execute` stops the batch
 and `grade` refuses it. Decide before grading: `grade --agent-caused`
-scores it and marks the row, and `rerun` (below) runs it again. The
-pre-registration will fix which log signals mark an infrastructure
-failure; until then, decide from the status and `stderr.log`.
+scores it and marks the row, and `rerun` (below) runs it again. A
+`contaminated` attempt can only be rerun. Until the pre-registration lists
+the log signals that mark an infrastructure failure, decide from the
+status and `stderr.log`.
 
 `grade/result.json` holds every try, and `row.json` the attempt's row.
 
@@ -701,14 +726,17 @@ failure; until then, decide from the status and `stderr.log`.
 | `started_at`, `elapsed_seconds` | When it started and how long it ran |
 | `usage` | Tokens per kind |
 | `tokens` | All tokens: input, cache reads, cache writes and output |
-| `graded` | Whether it was graded |
-| `patch`, `patch_applied`, `app_started`, `all_failed` | The export, and whether the app ran |
+| `graded` | False when the attempt was stopped, contaminated or not graded yet |
+| `patch` | The export: its status, size, hash and warnings |
+| `patch_applied`, `app_started`, `every_page_failed` | Whether the patch applied, the app answered, and every page failed |
+| `all_failed` | Every requirement failed |
 | `requirements` | Pass (true) or fail (false) per requirement |
 | `tries` | Each requirement's result in each try |
 | `failed`, `flaky` | The requirements that failed, and those that both passed and failed |
 | `flake_reruns` | How many extra runs grading needed, 0 to 2 |
 | `failed_share` | Failed requirements divided by all requirements; the requirements in one `groups` entry of `case.json` count as one |
-| `rerun_of`, `scored_as_agent_caused` | Whether it reran another attempt, and whether a person scored an unusual status |
+| `rerun_of` | The id of the attempt this one reran |
+| `scored_as_agent_caused` | True when a person scored an attempt that ended outside `completed`, `timeout` and `token_cap` |
 | `images`, `prompt_sha256`, `case_sha256`, `grader_sha256`, `claude_code_version` | What it ran with |
 
 ### Write a case directory
@@ -755,6 +783,7 @@ TASK/
 
 - Task directory names and requirement ids are lower-case letters, digits
   and hyphens.
+- `task.md` names no framework, since both stacks get it.
 - `known_bad` needs at least one patch per stack. `must_fail` names
   requirements from the list, or `no-uncaught-browser-errors`.
 - `groups` lists requirements that share one root cause; each group counts
@@ -783,8 +812,8 @@ that throws.
 `check-cases` grades every task's patches:
 
 - every reference patch must pass every requirement on its stack, with no
-  flaky requirement, once with the attempt's 2 CPUs and once with half a
-  CPU (`--slow-cpus`), so the waiting in the checks also holds on a slow
+  flaky requirement, once with the attempt's 2 CPUs and once with fewer
+  (`--slow-cpus`, 0.5 by default), so the checks also pass on a slow
   machine, as the design asks;
 - every known-bad patch must fail each requirement it names.
 
@@ -817,12 +846,12 @@ goes into every row.
 The runs spread over several of the subscription's usage windows, the
 periods after which its usage limit resets. `execute` starts at most
 `--attempts-per-window` attempts in any span of `--window-hours`, counted
-from each attempt's recorded start, and only whole blocks; so the number
-must be a multiple of 2. Run `execute` again in the next window. When the
+from each attempt's recorded start, and only whole blocks, so the number
+must be a multiple of 2 (a block holds two attempts). Run `execute` again in the next window. When the
 budget is used up, it says when the next block can start. A block that a
 stopped batch left half done finishes first.
 
-### Rerun an infrastructure failure
+### Rerun a failed attempt
 
 The design gives an attempt that failed for an infrastructure reason (a
 usage limit, an outage, a harness crash, a contaminated start) one logged
@@ -835,9 +864,15 @@ python run.py rerun runs/ATTEMPT --reason "usage limit reached" \
 
 The new attempt has the same settings and images, takes the old one's
 place in its block, and records `rerun_of` and the reason. The old
-attempt's start still counts against the usage window. A rerun cannot be
-rerun; if it fails for an infrastructure reason too, the design reports
-the attempt as missing.
+attempt's start still counts against the usage window.
+
+`rerun` refuses an attempt that has not ended, one already graded (the
+decision comes before the grade), one that is itself a rerun, and one
+already rerun. If a rerun fails for an infrastructure reason too, the
+design reports the attempt as missing. Without `--plan`, the new attempt
+is in no plan, and the old start no longer counts against the window. See
+[Grade an attempt](#grade-an-attempt) for when to rerun and when to grade
+with `--agent-caused`.
 
 ## Prepare the pilot or a larger comparison
 

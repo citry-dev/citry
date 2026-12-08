@@ -262,6 +262,18 @@ class ScoringTests(unittest.TestCase):
         outcomes = first_round.requirement_outcomes(unfinished, self.case, full_run=False)
         self.assertEqual(outcomes[first_round.BROWSER_ERRORS], False)
 
+    def test_every_page_failed_reads_the_page_loads(self) -> None:
+        def run(*statuses: int) -> dict:
+            pages = [{"path": "/login/", "status": 200}] + [
+                {"path": f"/{n}/", "status": s} for n, s in enumerate(statuses)
+            ]
+            return self.report(one={"requirement": "footer-on-project-list", "pages": pages})
+
+        self.assertTrue(first_round.every_page_failed(run(500, 404)))
+        self.assertFalse(first_round.every_page_failed(run(500, 200)))
+        # Only the login page loaded: nothing to judge by.
+        self.assertFalse(first_round.every_page_failed(run()))
+
     def test_broken_checks_are_a_grader_error(self) -> None:
         bad = {
             "no marker": self.report(one={"requirement": None, "passed": True}),
@@ -349,6 +361,14 @@ class PrepareTests(unittest.TestCase):
             # Only one rerun, and none of a rerun.
             with self.assertRaises(ValueError):
                 runner.rerun(arguments)
+            # Nor of an attempt someone already graded.
+            graded = runner.prepare_first_round(options(Path(temporary)), images=IMAGES)
+            path, manifest = runner.load_run(graded)
+            manifest["status"] = "completed"
+            runner.write_json(path / "run.json", manifest)
+            (graded / "grade").mkdir()
+            with self.assertRaisesRegex(ValueError, "already graded"):
+                runner.rerun(argparse.Namespace(directory=graded, reason="late", plan=None))
             path, fresh = runner.load_run(new)
             fresh["status"] = "agent_error"
             runner.write_json(path / "run.json", fresh)
@@ -402,6 +422,7 @@ class PrepareTests(unittest.TestCase):
                 {"cases": {"footer": {"sha256": "other"}}},
                 {"starters": {"django": "other", "citry": "other"}},
                 {"slow_cpus": None},
+                {"slow_cpus": "2"},
             ):
                 with self.subTest(change=change):
                     path.write_text(json.dumps(record | change))
