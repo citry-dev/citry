@@ -1,0 +1,12 @@
+diff --git a/tracker/templates/tracker/project_list.html b/tracker/templates/tracker/project_list.html
+index 8310be0dd726325f01ba39b5c40631dd73d67bcf..cfa9131fc2f67436eb6c98e8b331104de83fb72e 100644
+--- a/tracker/templates/tracker/project_list.html
++++ b/tracker/templates/tracker/project_list.html
+@@ -3,6 +3,7 @@
+ {% block title %}Projects · Task tracker{% endblock %}
+ {% block content %}
+   <h1>Projects</h1>
++  <footer data-testid="app-footer">Task tracker</footer>
+   {% if projects %}
+     <ul class="project-grid">
+       {% for project in projects %}

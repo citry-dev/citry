@@ -1,0 +1,31 @@
+diff --git a/static/footer.js b/static/footer.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..ad13b1e80abab550ed6fe982d805891eaa445307
+--- /dev/null
++++ b/static/footer.js
+@@ -0,0 +1 @@
++document.querySelector("[data-testid=missing]").remove();
+diff --git a/tracker/components/layout.py b/tracker/components/layout.py
+index 0f89862d718d1e343552dac5b7e00b5627d0863d..4ae734b571215027d23a1cc06874e3a42310bcf2 100644
+--- a/tracker/components/layout.py
++++ b/tracker/components/layout.py
+@@ -73,6 +73,7 @@ class PageLayout(Component):
+           <main class="page">
+             <c-slot />
+           </main>
++          <footer class="app-footer" data-testid="app-footer">Task tracker</footer>
+           <c-js />
+         </body>
+       </html>
+diff --git a/tracker/components/project_list_page.py b/tracker/components/project_list_page.py
+index a8652099bbe080913d686d2375ded811713b0b71..0532d617fe5d4a9e4ce6d6a3cdaf73b9d1628b94 100644
+--- a/tracker/components/project_list_page.py
++++ b/tracker/components/project_list_page.py
+@@ -38,6 +38,7 @@ class ProjectListPage(Component):
+         c-csrf_token="csrf_token"
+       >
+         <h1>Projects</h1>
++        <script src="/static/footer.js"></script>
+         <c-if cond="projects">
+           <ul class="project-grid">
+             <c-for each="project in projects">

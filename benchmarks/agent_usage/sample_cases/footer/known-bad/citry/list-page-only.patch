@@ -1,0 +1,12 @@
+diff --git a/tracker/components/project_list_page.py b/tracker/components/project_list_page.py
+index a8652099bbe080913d686d2375ded811713b0b71..d1fed8a50cd804f6d38ea8963d048b69a8dd253e 100644
+--- a/tracker/components/project_list_page.py
++++ b/tracker/components/project_list_page.py
+@@ -38,6 +38,7 @@ class ProjectListPage(Component):
+         c-csrf_token="csrf_token"
+       >
+         <h1>Projects</h1>
++        <footer data-testid="app-footer">Task tracker</footer>
+         <c-if cond="projects">
+           <ul class="project-grid">
+             <c-for each="project in projects">

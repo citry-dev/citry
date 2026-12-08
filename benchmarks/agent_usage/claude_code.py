@@ -28,17 +28,22 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 ALLOWLIST = ROOT / "claude_allowlist.json"
 
-# Documentation hosts a trial may reach, per stack (the framework a case is
-# written for). Every current case uses the Citry stack.
+# Documentation both stacks may reach: Python's, and the test tools both
+# starters install and link from their AGENTS.md (Playwright, pytest-django).
+SHARED_DOCS: tuple[str, ...] = ("docs.python.org", "playwright.dev", "pytest-django.readthedocs.io")
+# Documentation hosts a trial may reach, per stack (the framework a starter
+# or case is written for). Each first-round starter's AGENTS.md links only
+# hosts on its own list; a test checks that. Both starters are Django
+# projects, so both may read the Django docs.
 STACK_DOCS: dict[str, tuple[str, ...]] = {
-    "citry": ("citry.dev", "vuejs.org", "docs.python.org"),
+    "citry": ("citry.dev", "vuejs.org", "docs.djangoproject.com", *SHARED_DOCS),
     "django": (
         "docs.djangoproject.com",
         "htmx.org",
         "alpinejs.dev",
         "django-htmx.readthedocs.io",
         "django-filter.readthedocs.io",
-        "docs.python.org",
+        *SHARED_DOCS,
     ),
 }
 
