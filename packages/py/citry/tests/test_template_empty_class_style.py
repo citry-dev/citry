@@ -22,7 +22,7 @@ import re
 import pytest
 
 from citry import Citry, Component, Extension, merge_attrs
-from citry.attrs import TEMPLATE_EMPTY_VALUE, format_attrs, template_attr_value
+from citry.attrs import TEMPLATE_EMPTY_VALUE, format_attrs, hide_template_empty_values, template_attr_value
 
 
 def _strip_cid(html: str) -> str:
@@ -326,3 +326,17 @@ def test_input_hook_sees_the_compiled_true_on_a_dynamic_element(action: str, exp
 
     assert seen == [True]
     assert f"<main>{expected}</main>" in html
+
+
+class _Lazy:
+    """Evaluates when asked for its class, as Django's lazy objects do."""
+
+    @property
+    def __class__(self):
+        raise AssertionError("A lazy input was evaluated.")
+
+
+def test_hiding_the_marker_does_not_evaluate_a_lazy_input():
+    values = {"token": _Lazy()}
+
+    assert hide_template_empty_values(values) == ()
