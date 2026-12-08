@@ -563,10 +563,13 @@ python run.py schedule --cases-dir ~/private/tasks \
   --attempts-per-window N --window-hours 5
 python run.py execute runs/plan-ID.json
 python run.py report > runs/rows.json
+python first_round_analysis.py verdict runs/rows.json --out runs/result \
+  --headline claude-sonnet-5-5/medium --seed SEED2 \
+  --tasks TASK ... --attempts-per-task 6
 ```
 
 `check-cases` and `schedule` print the record and plan paths that the next
-command takes; `SEED` and `N` come from the pre-registration. Only
+command takes; `SEED`, `SEED2` and `N` come from the pre-registration. Only
 `execute` (through `run`) makes model calls. `--cases-dir sample_cases` runs every step
 except `execute` without any private task.
 
@@ -735,7 +738,9 @@ status and `stderr.log`.
 | `failed`, `flaky` | The requirements that failed, and those that both passed and failed |
 | `flake_reruns` | How many extra runs grading needed, 0 to 2 |
 | `failed_share` | Failed requirements divided by all requirements; the requirements in one `groups` entry of `case.json` count as one |
+| `failed_units`, `units` | The two whole numbers behind `failed_share`, which the analysis divides exactly |
 | `rerun_of` | The id of the attempt this one reran |
+| `rerun_by`, `rerun_reason` | The rerun that replaced this attempt, and the reason given for it |
 | `scored_as_agent_caused` | True when a person scored an attempt that ended outside `completed`, `timeout` and `token_cap` |
 | `images`, `prompt_sha256`, `case_sha256`, `grader_sha256`, `claude_code_version` | What it ran with |
 
@@ -873,6 +878,90 @@ design reports the attempt as missing. Without `--plan`, the new attempt
 is in no plan, and the old start no longer counts against the window. See
 [Grade an attempt](#grade-an-attempt) for when to rerun and when to grade
 with `--agent-caused`.
+
+### Turn rows into the result
+
+[`first_round_analysis.py`](first_round_analysis.py) applies the
+design's [win rule](../../docs/design/ai_development_benchmarks.md#what-counts-as-a-win)
+and [calibration rule](../../docs/design/ai_development_benchmarks.md#calibration-picks-the-models)
+to the rows `report` prints. It uses only Python's standard library and
+makes no model or Docker calls.
+
+```sh
+python first_round_analysis.py calibration runs/rows.json \
+  --out runs/calibration
+python first_round_analysis.py verdict runs/rows.json \
+  --out runs/result --headline claude-sonnet-5-5/medium \
+  --seed SEED2 --tasks TASK ... --attempts-per-task 6
+```
+
+Each command writes `analysis.json`, with every number the rules read,
+and `summary.md`, the same result as tables. It reads only rows of one
+stage: `calibration` reads `--stage calibration` rows, and `verdict`
+reads `scored` rows unless you pass `--stage pilot`. `--plan ID` keeps
+only the rows of one plan, for example to judge a task that was run again
+after a grader fix apart from its first run.
+
+Before it computes anything, the script sorts the rows. Each attempt
+that `schedule` planned is one place in the design:
+
+- A graded attempt is scored.
+- An attempt that `rerun` replaced was an infrastructure failure. Its
+  rerun takes its place, and the summary counts the rerun by its reason
+  and side, and separately counts contaminated attempts.
+- A rerun that was not graded leaves its place missing. So does a place
+  `--tasks` and `--attempts-per-task` expect but no row holds. Without
+  those two options, the script only knows the tasks in the rows, so a
+  task that never ran is not counted as missing.
+- An attempt that has not ended, is not graded yet, or still waits for
+  your decision (grade it with `--agent-caused`, or rerun it) stops the
+  script with a message, because guessing would change the result.
+
+`verdict` then judges each model setting on its own and never combines
+settings. A setting gets `no result` when more than 10% of its places are
+missing, or when a task has no scored attempt on one side, since the
+task-averaged mean needs every task. Otherwise it gets one of the
+design's outcomes: `Citry left fewer bugs`, the same with `, at a cost`,
+the two Django outcomes, or `no demonstrated difference`.
+
+The fields of each setting in `analysis.json`:
+
+| Field | What it holds |
+|---|---|
+| `outcome`, `reason` | The design's outcome, and why a setting got `no result` |
+| `attempts` | Places in the design, scored, missing, and the missing share |
+| `sides.*.infrastructure_reruns`, `contaminated`, `missing_causes` | What each side lost before scoring, and why |
+| `sides.*.did_not_start` | Attempts whose patch did not apply, whose app did not start, or where every page failed; each counts as every requirement failed |
+| `sides.*.clean` | Attempts that passed every requirement |
+| `sides.*.flake` | Requirement results that passed in some tries and failed in others, and their share of all requirement results |
+| `sides.*.spread`, `per_task.*.*.spread` | The failed shares: mean, sample standard deviation, quartiles, smallest and largest, and how many attempts had each share |
+| `means` | Each side's task-averaged mean: attempts averaged within a task, then the tasks averaged |
+| `per_task` | Each task's mean per side, and Django's minus Citry's |
+| `permutation` | Draws, seed, how many shuffles reached the real gap in each direction, and p |
+| `leave_one_out` | Each side's mean with one task left out, and whether rule 1 still holds |
+| `cost` | Finish rate, median tokens and median time per side, over its scored attempts |
+| `directions.citry`, `directions.django` | Rules 1 to 4 and the cost check with that side as the one with fewer bugs; `rests_on_one_task` is true when rules 1 to 3 hold and rule 4 does not |
+
+The report's top level holds `headline_outcome`, `settings_disagree`
+(true when another setting's outcome differs; the headline result stands
+as it is), and the SHA-256 of the script and of each input file. With
+`--stage pilot` it adds the pilot checks: whether at least 10 of the
+headline setting's attempts passed every requirement (then every reserve
+requirement is added), and whether more than 10% of the attempts reached
+the token cap.
+
+`calibration` reports each setting's clean rate, the share of its scored
+attempts that passed every requirement, pooled over both sides and also
+given per side. It picks the headline and second settings by the
+design's rule, which `pick.rule` names, or says what to do when no pair
+qualifies. `--ladder` lists the settings weakest first; the default is
+the design's ladder. It also reports whether more than 10% of the
+attempts at the chosen settings reached the token cap.
+
+The rules compare exact fractions, so a mean exactly 30% or 5 points
+lower counts as lower. The permutation test runs the design's 10,000
+shuffles with `--seed`, so the same rows and seed always give the same p.
+The values the design leaves open are constants at the top of the script.
 
 ## Prepare the pilot or a larger comparison
 
