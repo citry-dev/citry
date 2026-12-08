@@ -429,17 +429,24 @@ def final_results(tries: dict[str, list[bool]]) -> dict[str, dict[str, object]]:
     return results
 
 
-def failed_share(results: dict[str, dict[str, object]], case: Case) -> float:
+def failed_units(results: dict[str, dict[str, object]], case: Case) -> tuple[int, int]:
     """
-    The share of the task's requirements that failed, with each group counted once.
+    Count the task's failed requirements and all of them, with each group counted once.
 
     Requirements that share one root cause are grouped before any run; a
-    group fails when any requirement in it failed.
+    group fails when any requirement in it failed. The analysis script
+    divides these two whole numbers itself, so its thresholds are exact.
     """
     grouped = {requirement for group in case.groups for requirement in group}
     units = [list(group) for group in case.groups] + [[r] for r in case.requirement_ids() if r not in grouped]
     failed = sum(1 for unit in units if any(not results[r]["passed"] for r in unit))
-    return round(failed / len(units), 6)
+    return failed, len(units)
+
+
+def failed_share(results: dict[str, dict[str, object]], case: Case) -> float:
+    """The share of the task's requirements that failed, rounded for reading."""
+    failed_count, unit_count = failed_units(results, case)
+    return round(failed_count / unit_count, 6)
 
 
 # --- Docker ------------------------------------------------------------------
@@ -845,12 +852,15 @@ def grade_patch(
         # does not start: every requirement fails, including the browser
         # one, which a page that never rendered cannot have failed.
         results = {requirement: result | {"passed": False} for requirement, result in results.items()}
+    failed_count, unit_count = failed_units(results, case)
     record.update(
         requirements=results,
         failed=sorted(requirement for requirement, result in results.items() if not result["passed"]),
         flaky=sorted(requirement for requirement, result in results.items() if result["flaky"]),
         flake_reruns=len(runs) - 1 if runs else 0,
         failed_share=failed_share(results, case),
+        failed_units=failed_count,
+        units=unit_count,
         all_failed=all(not result["passed"] for result in results.values()),
         seconds=round(time.monotonic() - started, 3),
     )
