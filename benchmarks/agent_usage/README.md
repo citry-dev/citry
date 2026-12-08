@@ -16,9 +16,10 @@ across three tasks and two models, with the limits of that comparison.
 The agent image contains public packages and tools. Its build context is only
 [`image/`](image/), with an explicit file allowlist. Citry's checkout,
 contributor instructions, reference solutions, other trials, and graders are
-absent from the agent container. Only the trial's `workspace/` is writable.
-The selected skill is copied there for the two skill conditions. A Claude Code
-trial also gets two read-only mounts, described under
+absent from the agent container. Only the trial's `workspace/` is shared with
+the host as a writable mount. The selected skill is copied there for the two
+skill conditions. A Claude Code trial also gets three read-only mounts,
+described under
 [Settings each trial gets](#settings-each-trial-gets).
 
 ## Build and verify
@@ -162,7 +163,7 @@ saves the token to `~/.config/citry-agent-eval/claude-oauth-token` with mode
 600, or under `$XDG_CONFIG_HOME` when that is set. `--token-file` picks
 another path outside this repository; pass the same `--token-file` to `run`
 and `execute`. A trial stops before creating any container when the file is
-missing, empty, or readable by other users.
+missing, empty, a symbolic link, or open to other users.
 
 The token reaches a trial only as the `CLAUDE_CODE_OAUTH_TOKEN` variable of
 the one `claude` process: the harness puts it in the Docker client's
@@ -185,32 +186,34 @@ python run.py grade runs/cards-llms-RUN_ID
 `run` starts real model calls. They count against your subscription's usage
 limits, up to the token caps below.
 
-`prepare` refuses three kinds of options:
+`prepare` refuses:
 
-- A model alias such as `sonnet`. The check of what Claude Code loaded
-  compares the model it reports with this value, so pass a full name.
+- A model alias such as `sonnet`. The start-event check compares the model
+  Claude Code reports with this value, so pass a full name.
 - An effort outside `low`, `medium`, `high`, `xhigh` and `max`.
 - The `skill` and `skill-auto` arms, which install a Codex skill directory
   that Claude Code trials do not load.
+- A cap or timeout that is not positive.
+- A starter with a `.claude` directory (see
+  [Settings each trial gets](#settings-each-trial-gets)).
 
 `plan` takes the same options. `execute --parallel N` runs up to N Claude
 Code trials at once (the default is 1). Each trial uses 2 CPUs and 4 GB of
 memory, plus 1 CPU and 512 MB for its proxy, so choose N for your machine.
-`--parallel` refuses a plan with Codex trials, because Codex refreshes its
-login after each trial and parallel trials would overwrite it.
+`--parallel` above 1 refuses a plan that has any Codex trial, because Codex
+refreshes its login after each trial and parallel trials would overwrite it.
 
-A trial ends with one of these statuses:
-
-| Status | Meaning | `execute` grades it |
+| Status | Meaning | What `execute` does |
 |---|---|---|
-| `completed` | Claude Code ended on its own and printed a final `result` event | Yes |
-| `timeout` | The time cap stopped it | Yes |
-| `token_cap` | A token cap stopped it | Yes |
-| `contaminated` | The [start-event check](#start-event-check) found something not on the allowlist | No |
-| `incomplete` | Claude Code ended without a `result` event | No, the batch stops |
-| `agent_error` | Claude Code exited with an error, for example at a usage limit | No, the batch stops |
-| `interrupted` | You pressed Ctrl-C | No, the batch stops |
-| `preflight_error`, `harness_error` | Docker or the harness failed | No, the batch stops |
+| `completed` | Claude Code ended on its own and printed a final `result` event | Grades it |
+| `timeout` | The time cap stopped it | Grades it |
+| `token_cap` | A token cap stopped it | Grades it |
+| `contaminated` | The [start-event check](#start-event-check) found something not on the allowlist | Does not grade it, and stops the batch |
+| `incomplete` | Claude Code ended without a `result` event | Does not grade it, and stops the batch |
+| `agent_error` | Claude Code exited with an error, for example at a usage limit | Does not grade it, and stops the batch |
+| `interrupted` | You pressed Ctrl-C | Does not grade it, and stops the batch |
+| `preflight_error`, `harness_error` | Docker or the harness failed | Does not grade it, and stops the batch |
+| `cleanup_error` | Docker could not remove the container, proxy or network | Does not grade it, and stops the batch |
 
 ### Time and token caps
 
@@ -226,11 +229,13 @@ Two token caps are read from the stream as each event arrives:
 - `--max-output-tokens` (150,000 by default) counts `output_tokens`.
 
 Claude Code prints one `assistant` event per content block and repeats the
-response's usage on each, so the harness counts each message id once. It
-prints those events before the response's final output count is known, so
-the harness also passes `--include-partial-messages` and reads the output
-count from the raw `message_delta` events. When
-a cap is reached, the harness stops the container and records the status
+response's usage on each, so the harness counts each message id once.
+Claude Code prints each `assistant` event before the response's final
+output count is known, so the harness also passes
+`--include-partial-messages` and reads the output count from the raw
+`message_delta` events.
+
+When a cap is reached, the harness stops the container and records the status
 (`timeout` or `token_cap`) and `cap_fired` (`time`, `input_tokens` or
 `output_tokens`). The check runs after each event, so the totals can pass a
 cap by one response. A cap reached on the last response still counts as
@@ -248,8 +253,9 @@ separately from grading. It is true only when all of these hold:
 3. The final message is not empty and matches none of the patterns in
    `UNFINISHED_PATTERNS` in [`claude_code.py`](claude_code.py), such as
    "not yet implemented", "remaining work", "ran out of time" or "TODO".
-   A match right after "no", "nothing", "none", "zero" or "without" in the
-   same sentence does not count, so "No remaining issues" is finished.
+   A match does not count when "no", "nothing", "none", "zero" or
+   "without" comes up to three words before it in the same clause, so
+   "No remaining issues" is finished.
 
 The pattern list is fixed in code and errs toward calling a trial
 unfinished. The record keeps the phrase that matched in
@@ -280,7 +286,9 @@ Each Claude Code trial keeps, besides the files listed in
   `proxy_hosts` (decisions per host).
 
 `total_cost_usd` is the price Claude Code reports at API rates; on a
-subscription nothing is charged per call. The harness removes the token
+subscription nothing is charged per call.
+
+The harness removes the token
 from the transcript, `stderr.log` and the proxy logs, together with anything
 shaped like an Anthropic token (`sk-ant-...`). It removes literal copies
 only: a copy the agent reverses or encodes stays. It also searches the
@@ -289,7 +297,9 @@ the token there. Keep run directories private: they hold full transcripts.
 
 ### Settings each trial gets
 
-Claude Code reads a managed settings file from `/etc/claude-code/`: a
+A stack is the framework a case is written for (Citry or Django); every
+current case uses Citry. Claude Code reads a managed settings file from
+`/etc/claude-code/`: a
 policy file that no other settings file can override. The harness writes it
 for each trial and mounts it read-only, beside a read-only directory with
 the proxy certificate.
@@ -308,9 +318,8 @@ the proxy certificate.
 | Hooks | Off; permission rules, hooks and MCP servers from any other settings file are ignored |
 | Telemetry | Telemetry, error reporting, auto-update and other non-essential traffic off |
 
-The stack is the framework a case is written for; every current case uses
-Citry. `--setting-sources project` lets Claude Code read a `CLAUDE.md` in
-the workspace, which the per-stack starters will ship (the current starters
+`--setting-sources project` lets Claude Code read a `CLAUDE.md` in the
+workspace, which the per-stack starters will ship (the current starters
 have none). That source would also read `.claude/settings.json`, whose
 `env` block could point Claude Code at another API address, so the trial
 mounts an empty read-only directory at `/workspace/.claude`: neither the
@@ -326,7 +335,7 @@ container on the same network (mitmproxy 12.3.1 with
 
 | Host | How the proxy handles it |
 |---|---|
-| `api.anthropic.com` | Passed through still encrypted, so the proxy never sees the token |
+| `api.anthropic.com` | Forwarded without decrypting, so the proxy never sees the token |
 | Citry stack: `citry.dev`, `vuejs.org`, `docs.python.org` | Decrypted and checked per request |
 | Django stack (no case yet): `docs.djangoproject.com`, `htmx.org`, `alpinejs.dev`, `django-htmx.readthedocs.io`, `django-filter.readthedocs.io`, `docs.python.org` | Decrypted and checked per request |
 
@@ -343,24 +352,25 @@ proxy.":
 
 - a connection to any host or port not listed above (only port 443 is
   allowed);
-- a decrypted request whose TLS server name, `Host` header, or full URL in
-  the request line names another host than the one the client connected
+- a decrypted request whose TLS server name (the site name the client
+  sends when it opens the encrypted connection), `Host` header, or full URL
+  in the request line names another host than the one the client connected
   to;
 - plain HTTP.
 
-A connection whose first bytes are not a whole TLS ClientHello or HTTP
-request (for example a ClientHello sent one byte at a time) is held until
-the proxy can read it, never passed on unread.
+A TLS ClientHello (the first message of an encrypted connection) that
+arrives in pieces, such as one byte at a time, is read once complete. The
+proxy never passes a connection on unread.
 
 `api.anthropic.com` refuses requests meant for other sites (checked by hand
 when the host list was written), which is why it can stay encrypted. The
 proxy writes every decision to `proxy/proxy.jsonl`, with the URL (up to
 2,000 characters) for decrypted requests and a `reason` such as
-`not-listed` or `host-header-mismatch` for refusals.
+`not-listed` or `host-header-mismatch` for refusals. Each kind of traffic
+is limited by these layers:
 
-Which layer covers what:
-
-- **Model calls** reach only `api.anthropic.com`, through the proxy tunnel.
+- **Model calls** reach only `api.anthropic.com`, which the proxy forwards
+  without decrypting.
 - **WebFetch** works only for hosts named in an allow rule
   `WebFetch(domain:HOST)`, and the fetch then goes through the proxy, which
   stops any other host as well.
@@ -371,9 +381,9 @@ Which layer covers what:
 - **claude.ai connectors and synced skills** are switched off by settings
   and variables, and the start-event check catches any that still load.
 
-WebFetch runs inside the container and sends the page text to a small
-model for a summary, so each documentation host it reads appears in
-`proxy/proxy.jsonl`; check this in the log of your first real trial. The
+WebFetch runs inside the container, so each documentation host it reads
+appears in `proxy/proxy.jsonl`; check this in the log of your first real
+trial. It then sends the page text to a small model for a summary. The
 harness turns off WebFetch's preflight, which would otherwise send each
 domain to `api.anthropic.com` for a safety check.
 
@@ -408,9 +418,9 @@ image with a fake token behind a proxy that refuses every host, and copying
 the lists from its init event. The five agents it lists are built in; with
 the sub-agent tool removed, none can run. To update the file for a new
 version, change the version in the Dockerfile and in the file's
-`claude_code_version`, rebuild the image, and run `verify`: its check of the
-real Claude Code runs it this way and fails with a list of each name the
-file lacks.
+`claude_code_version`, rebuild the image, and run `verify`. Its check of
+the real Claude Code fails and lists each name the file lacks; add the
+names you expect.
 
 ### What `verify` proves
 
@@ -589,10 +599,11 @@ credentials could not be saved. Preserve the incomplete result and prepare
 a new trial; it is not a valid completed sample.
 
 A Claude Code trial also leaves a proxy container, a network and a lock.
-`ID` is the run ID. Remove the trial container `citry-eval-ID` and the proxy
-container `citry-eval-ID-proxy`, then the network `citry-eval-ID-net`.
-Delete the run directory's `.running` folder only after both containers are
-gone, and do not run that directory again.
+`ID` is the trial's `id` in `run.json`, such as `cards-llms-1a2b3c4d5e`.
+Remove the trial container `citry-eval-ID` and the proxy container
+`citry-eval-ID-proxy`, then the network `citry-eval-ID-net`. Delete the run
+directory's `.running` folder only after both containers are gone, and
+prepare a fresh trial instead of running that directory again.
 
 The default `runs/` directory is Git-ignored. If using `--out` elsewhere,
 choose a private directory outside version control. Credentials can be
