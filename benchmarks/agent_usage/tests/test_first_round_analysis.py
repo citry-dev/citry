@@ -424,7 +424,8 @@ class ExcludedRowsTest(unittest.TestCase):
         rows = batch(even(10, 40))
         fresh = self.rerun(rows, 0, ending="undecided")
         fresh["status"] = "interrupted"
-        with self.assertRaisesRegex(analysis.AnalysisError, "rerun it"):
+        # A rerun gets no rerun, so the message points at `run.py missing`.
+        with self.assertRaisesRegex(analysis.AnalysisError, "report it with `run.py missing`"):
             judge(rows)
         fresh["missing_reason"] = "operator stopped the batch"
         self.assertEqual(judge(rows)["sides"]["citry"]["missing_causes"], {"operator stopped the batch": 1})
@@ -518,6 +519,12 @@ class ExcludedRowsTest(unittest.TestCase):
             analysis.select(rows, stage="scored")
         with self.assertRaisesRegex(analysis.AnalysisError, "matches no row"):
             analysis.select(rows, stage="scored", leave_out=[("plan-tset", TASKS[0])])
+        # A plan of another stage leaves nothing out of this one, so it is refused too.
+        pilot = batch(even(10, 40), stage="pilot", plan="plan-pilot")
+        for item in pilot:
+            item["id"] += "-pilot"
+        with self.assertRaisesRegex(analysis.AnalysisError, "matches no row"):
+            analysis.select(first + pilot, stage="scored", leave_out=[("plan-pilot", TASKS[0])])
         # A changed starter on one stack is caught too, as after a calibration growth step.
         changed = [dict(item) for item in first]
         changed[0]["starter_sha256"] = "starter-grown"

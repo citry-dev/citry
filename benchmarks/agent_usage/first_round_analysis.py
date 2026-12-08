@@ -283,17 +283,12 @@ def select(
     rows = list(rows)
     first_round = [row for row in rows if is_first_round(row)]
     other_rows = len(rows) - len(first_round)
-    in_stage = [
-        row
-        for row in first_round
-        if row.get("stage") == stage
-        and (not plans or row.get("plan") in plans)
-        and (row.get("plan"), row.get("task")) not in leave_out
-    ]
+    chosen = [row for row in first_round if row.get("stage") == stage and (not plans or row.get("plan") in plans)]
     for plan, task in leave_out:
         # A mistyped plan or task would leave the rows in and give a wrong report quietly.
-        if not any(row.get("plan") == plan and row.get("task") == task for row in first_round):
+        if not any(row.get("plan") == plan and row.get("task") == task for row in chosen):
             raise AnalysisError(f"--leave-out {plan}:{task} matches no row")
+    in_stage = [row for row in chosen if (row.get("plan"), row.get("task")) not in leave_out]
     by_id: dict[str, dict] = {}
     for row in in_stage:
         if not isinstance(row.get("id"), str) or row["id"] in by_id:
@@ -376,14 +371,17 @@ def scored_attempt(row: dict) -> Attempt:
     status = row.get("status")
     if status in SCORED_STATUSES:
         raise AnalysisError(f"Row {row['id']} ended {status} but is not graded yet")
-    if row.get("contaminated") or status in INFRASTRUCTURE_STATUSES:
-        # `grade` refuses these, so a rerun is the only way forward.
-        raise AnalysisError(f"Row {row['id']} ended {status}, an infrastructure failure: rerun it")
     if row.get("rerun_of") is not None:
+        # A rerun gets no rerun of its own, so the choice is a grade or `run.py missing`.
+        if status in INFRASTRUCTURE_STATUSES:
+            raise AnalysisError(f"Row {row['id']} ended {status}: report it with `run.py missing` and the reason")
         raise AnalysisError(
             f"Row {row['id']} ended {status}: decide before analysis, grade it with --agent-caused, "
             "or report it with `run.py missing` if it failed for an infrastructure reason"
         )
+    if row.get("contaminated") or status in INFRASTRUCTURE_STATUSES:
+        # `grade` refuses these, so a rerun is the only way forward.
+        raise AnalysisError(f"Row {row['id']} ended {status}, an infrastructure failure: rerun it")
     raise AnalysisError(
         f"Row {row['id']} ended {status}: decide before analysis, grade it with --agent-caused or rerun it"
     )
