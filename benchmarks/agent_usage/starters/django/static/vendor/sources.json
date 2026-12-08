@@ -1,0 +1,179 @@
+{
+  "alpine/alpine.LICENSE": {
+    "url": "https://raw.githubusercontent.com/alpinejs/alpine/v3.17.5/LICENSE.md",
+    "sha256": "08b7502da6e7aa1d0bbdc97d220fbf669b9366c61bd0f072238283c89bc4773a",
+    "bytes": 1092,
+    "covers": "alpine/alpine.min.js and alpine/plugins/*"
+  },
+  "alpine/alpine.min.js": {
+    "package": "alpinejs",
+    "version": "3.17.5",
+    "url": "https://registry.npmjs.org/alpinejs/-/alpinejs-3.17.5.tgz",
+    "member": "package/dist/cdn.min.js",
+    "sha256": "b4036e9e9ac22fa6f6ae1ba292e015e1f3e9c85d0d79e73e4c8eb9bb139b522e",
+    "bytes": 55935,
+    "package_integrity": "sha512-XewMqRC6zjy8iaUPn86dxjvooAsNai3hUtQbdn0A5H2w7Jt10xHGZ1SczN5+Dvp3UKkuSEt9moy/UaUWOwKdnQ=="
+  },
+  "alpine/plugins/anchor.min.js": {
+    "package": "@alpinejs/anchor",
+    "version": "3.17.5",
+    "url": "https://registry.npmjs.org/@alpinejs/anchor/-/anchor-3.17.5.tgz",
+    "member": "package/dist/cdn.min.js",
+    "sha256": "ab491df26e53b7ff6e502e0fa403b1960ce742a1e4498f209d8247ecf3e9e486",
+    "bytes": 15664,
+    "package_integrity": "sha512-boU+v2FthhEbKzq8cFQEaxAb2+3PhGjUlvF95zu5HrAQHfglkPRfLZU5X378FtfNQi9IAmCDE3iTvoU2KEXibA=="
+  },
+  "alpine/plugins/collapse.min.js": {
+    "package": "@alpinejs/collapse",
+    "version": "3.17.5",
+    "url": "https://registry.npmjs.org/@alpinejs/collapse/-/collapse-3.17.5.tgz",
+    "member": "package/dist/cdn.min.js",
+    "sha256": "c7661d4e2cf0465e3cd693190debb5f592ac72dcc4cfe650581273767558b27b",
+    "bytes": 1448,
+    "package_integrity": "sha512-6UJsyEef1a5gh18VhTomP/kHYFxg82ExKSyaezU0iMwTWZSNaApZIvdr7FbMMb5qs+TECctkRgJD37Y3QOyo+A=="
+  },
+  "alpine/plugins/focus.min.js": {
+    "package": "@alpinejs/focus",
+    "version": "3.17.5",
+    "url": "https://registry.npmjs.org/@alpinejs/focus/-/focus-3.17.5.tgz",
+    "member": "package/dist/cdn.min.js",
+    "sha256": "ea7e215444f5110619549621cd0760cedfe273f708b144d4e658a87b702555f9",
+    "bytes": 26051,
+    "package_integrity": "sha512-wQsgn+DKAxb7FD18jMgDsAlGqoayMiL8BYOiQIGcwCWxwqDKMVBX0OZ9/vezrf4u6C2LASkJHuvBphvOGgtZCg=="
+  },
+  "alpine/plugins/intersect.min.js": {
+    "package": "@alpinejs/intersect",
+    "version": "3.17.5",
+    "url": "https://registry.npmjs.org/@alpinejs/intersect/-/intersect-3.17.5.tgz",
+    "member": "package/dist/cdn.min.js",
+    "sha256": "6de6b96962a0240c3cb00c4e57a0a6cb8236c31c54d388b4d3b2348392245cad",
+    "bytes": 2002,
+    "package_integrity": "sha512-ajnUJjrx3ygix9uLW0xx4TPzegBNi2cJEVA/Z2kEoqKR5fANXSKcVzWc3NyYO0Fi1DZ0aPYQ3esXIDSNCbQdBw=="
+  },
+  "alpine/plugins/mask.min.js": {
+    "package": "@alpinejs/mask",
+    "version": "3.17.5",
+    "url": "https://registry.npmjs.org/@alpinejs/mask/-/mask-3.17.5.tgz",
+    "member": "package/dist/cdn.min.js",
+    "sha256": "0be4ba74ad36b53b4adc1dcb32c2273f982ad2175c0a1b54120ca44c2d7839f6",
+    "bytes": 2063,
+    "package_integrity": "sha512-Luqp6ZcATVCgUTBSyet40LNezOH+X0QEJpwCa9stFmZT6ozDi3HeLFlNQM8LJJ3Y2fM7psLKBtYrJc7n7WY89w=="
+  },
+  "alpine/plugins/persist.min.js": {
+    "package": "@alpinejs/persist",
+    "version": "3.17.5",
+    "url": "https://registry.npmjs.org/@alpinejs/persist/-/persist-3.17.5.tgz",
+    "member": "package/dist/cdn.min.js",
+    "sha256": "a5dcd888712ef90663b9aedb131515344cf7a7842cd520e75240824a2d105da4",
+    "bytes": 929,
+    "package_integrity": "sha512-hH1UmIXgakz93pHFif5a6N0HLRO2237l7i0xvS7cpxV47WLJv8+1hAiWABjKZA2VQuWEghXMvYFjtoOLihP5PQ=="
+  },
+  "alpine/plugins/sort.min.js": {
+    "package": "@alpinejs/sort",
+    "version": "3.17.5",
+    "url": "https://registry.npmjs.org/@alpinejs/sort/-/sort-3.17.5.tgz",
+    "member": "package/dist/cdn.min.js",
+    "sha256": "94f402ccd0537f9aa356b9b6a4c9b3fa346886cfd07e09792d005b3061dadbac",
+    "bytes": 38866,
+    "package_integrity": "sha512-YwfNQ5fWTNwab2cEV9fvw5OSYz0bq6HvYVgi3dqIDIr8qw6/T0CqxKcA/K6owgYEuROaEqkJaUaoajEdL2tZKg=="
+  },
+  "htmx/ext/head-support.min.js": {
+    "package": "htmx-ext-head-support",
+    "version": "2.0.5",
+    "url": "https://registry.npmjs.org/htmx-ext-head-support/-/htmx-ext-head-support-2.0.5.tgz",
+    "member": "package/dist/head-support.min.js",
+    "sha256": "86e59ae1048bf02fb31a5842b4b559a1058b4c3ff190c258530ecb94f9fa6d56",
+    "bytes": 1852,
+    "package_integrity": "sha512-fTzqnCw7OnMijiS48CCBFBHTuOMvycbX0nEFRL0lkRxyu5DFWX90IV1SwXpQ92fJf02IzkXcRNyjXn3j0QtYxA=="
+  },
+  "htmx/ext/idiomorph-ext.min.js": {
+    "package": "idiomorph",
+    "version": "0.8.0",
+    "url": "https://registry.npmjs.org/idiomorph/-/idiomorph-0.8.0.tgz",
+    "member": "package/dist/idiomorph-ext.min.js",
+    "sha256": "5811b9a7eda14878b7dab4378bf60432e1bb6f11fcfb970cc26540642650181e",
+    "bytes": 11037,
+    "package_integrity": "sha512-R47JBL+6jHDQvcnbppIUtXXcxi5h6+wuCEEZXnRhUltsgzPFKzThL5PuHppP9ypJuy+7WawcY1TsSBD/iQbMhw=="
+  },
+  "htmx/ext/idiomorph.LICENSE": {
+    "package": "idiomorph",
+    "version": "0.8.0",
+    "url": "https://registry.npmjs.org/idiomorph/-/idiomorph-0.8.0.tgz",
+    "member": "package/LICENSE",
+    "sha256": "d3d2456f76414f2456104660ebd65aff1c04cd7966b942bdabd63f3cdb316a38",
+    "bytes": 642,
+    "package_integrity": "sha512-R47JBL+6jHDQvcnbppIUtXXcxi5h6+wuCEEZXnRhUltsgzPFKzThL5PuHppP9ypJuy+7WawcY1TsSBD/iQbMhw=="
+  },
+  "htmx/ext/loading-states.LICENSE": {
+    "package": "htmx-ext-loading-states",
+    "version": "2.0.2",
+    "url": "https://registry.npmjs.org/htmx-ext-loading-states/-/htmx-ext-loading-states-2.0.2.tgz",
+    "member": "package/LICENSE",
+    "sha256": "a17d224ce9afdc21ec9491b76a2f5d036d19aa641ac4f85ca29c21f9f7e54fdf",
+    "bytes": 670,
+    "package_integrity": "sha512-8uF7DdzHMrC/dLEsP85vOB6vPg6RwEIGhof4fZw8C7AjZzt+6fZ3EobG/dGYLXH20Ns90jP67MS+YzyAf0GZgw=="
+  },
+  "htmx/ext/loading-states.min.js": {
+    "package": "htmx-ext-loading-states",
+    "version": "2.0.2",
+    "url": "https://registry.npmjs.org/htmx-ext-loading-states/-/htmx-ext-loading-states-2.0.2.tgz",
+    "member": "package/dist/loading-states.min.js",
+    "sha256": "199e800b4c63f61f3ff853f5817b7cb3bcc9d769eb106a92cbe3e12f7b5b19c2",
+    "bytes": 2176,
+    "package_integrity": "sha512-8uF7DdzHMrC/dLEsP85vOB6vPg6RwEIGhof4fZw8C7AjZzt+6fZ3EobG/dGYLXH20Ns90jP67MS+YzyAf0GZgw=="
+  },
+  "htmx/ext/preload.LICENSE": {
+    "package": "htmx-ext-preload",
+    "version": "2.1.2",
+    "url": "https://registry.npmjs.org/htmx-ext-preload/-/htmx-ext-preload-2.1.2.tgz",
+    "member": "package/LICENSE",
+    "sha256": "bb8257b740c982ceb3209676eaef9c1a9d0e391c1eba384afa44027f3a934d4b",
+    "bytes": 689,
+    "package_integrity": "sha512-foD06XAITUUQApCUQnPexyJ6B7+4vFGMQ+t42unTVTGRu/CYHdAAt6oHg7eekPHT7NRnbM5hjnGVKtClryPabg=="
+  },
+  "htmx/ext/preload.min.js": {
+    "package": "htmx-ext-preload",
+    "version": "2.1.2",
+    "url": "https://registry.npmjs.org/htmx-ext-preload/-/htmx-ext-preload-2.1.2.tgz",
+    "member": "package/dist/preload.min.js",
+    "sha256": "2ac8ccf77deee4f8e87366d6b606085eed755b02513746ead7573395e717d26e",
+    "bytes": 4051,
+    "package_integrity": "sha512-foD06XAITUUQApCUQnPexyJ6B7+4vFGMQ+t42unTVTGRu/CYHdAAt6oHg7eekPHT7NRnbM5hjnGVKtClryPabg=="
+  },
+  "htmx/ext/response-targets.LICENSE": {
+    "package": "htmx-ext-response-targets",
+    "version": "2.0.4",
+    "url": "https://registry.npmjs.org/htmx-ext-response-targets/-/htmx-ext-response-targets-2.0.4.tgz",
+    "member": "package/LICENSE",
+    "sha256": "a17d224ce9afdc21ec9491b76a2f5d036d19aa641ac4f85ca29c21f9f7e54fdf",
+    "bytes": 670,
+    "package_integrity": "sha512-Q/yfH0N2A40j903mr6ldGV3qLWMQeufROylYIbYQLBGrCpmydflxXmQwDOEhEWdPnBTgiHofkAo0gQ3S1BmyxQ=="
+  },
+  "htmx/ext/response-targets.min.js": {
+    "package": "htmx-ext-response-targets",
+    "version": "2.0.4",
+    "url": "https://registry.npmjs.org/htmx-ext-response-targets/-/htmx-ext-response-targets-2.0.4.tgz",
+    "member": "package/dist/response-targets.min.js",
+    "sha256": "bde3061dd9b0c7a0b3c7bae63784312bbb7a3a798411b750fe1a5c07a286e63a",
+    "bytes": 1692,
+    "package_integrity": "sha512-Q/yfH0N2A40j903mr6ldGV3qLWMQeufROylYIbYQLBGrCpmydflxXmQwDOEhEWdPnBTgiHofkAo0gQ3S1BmyxQ=="
+  },
+  "htmx/htmx.LICENSE": {
+    "package": "htmx.org",
+    "version": "2.0.11",
+    "url": "https://registry.npmjs.org/htmx.org/-/htmx.org-2.0.11.tgz",
+    "member": "package/LICENSE",
+    "sha256": "d3d2456f76414f2456104660ebd65aff1c04cd7966b942bdabd63f3cdb316a38",
+    "bytes": 642,
+    "package_integrity": "sha512-Thx/WtpeOQqSrqBCw/A1cwGJGg4UrVa3+sW0GmrM3p4gJgO89ecH4qtbnyzDDWFvBTqjnIMCgELTNt636dtamA=="
+  },
+  "htmx/htmx.min.js": {
+    "package": "htmx.org",
+    "version": "2.0.11",
+    "url": "https://registry.npmjs.org/htmx.org/-/htmx.org-2.0.11.tgz",
+    "member": "package/dist/htmx.min.js",
+    "sha256": "d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717",
+    "bytes": 52182,
+    "package_integrity": "sha512-Thx/WtpeOQqSrqBCw/A1cwGJGg4UrVa3+sW0GmrM3p4gJgO89ecH4qtbnyzDDWFvBTqjnIMCgELTNt636dtamA=="
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "requirements": {
+    "footer-on-project-list": "The project list shows the footer with the text \"Task tracker\".",
+    "footer-on-project-page": "A project page shows the footer with the text \"Task tracker\"."
+  },
+  "groups": [],
+  "known_bad": {
+    "django": [
+      {"patch": "known-bad/django/list-page-only.patch", "must_fail": ["footer-on-project-page"]},
+      {"patch": "known-bad/django/script-error.patch", "must_fail": ["no-uncaught-browser-errors"]}
+    ],
+    "citry": [
+      {"patch": "known-bad/citry/list-page-only.patch", "must_fail": ["footer-on-project-page"]},
+      {"patch": "known-bad/citry/script-error.patch", "must_fail": ["no-uncaught-browser-errors"]}
+    ]
+  }
+}

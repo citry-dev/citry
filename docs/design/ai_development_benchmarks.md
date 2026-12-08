@@ -96,12 +96,14 @@ minutes and a [token cap](#what-counts-as-a-win).
 
 **Network access: docs only.** Claude Code's web search runs on Anthropic's
 servers, where container rules cannot filter it, so it is turned off on both
-sides. Web fetches and all other outgoing traffic from the container reach
-only these hosts: the Anthropic API, the Python docs, and the docs of each
-side's stack. For Citry that is citry.dev and the Vue docs. For Django it is
-docs.djangoproject.com, htmx.org, alpinejs.dev and the docs of django-htmx and
-django-filter. The rules filter by host, so they cannot hold an agent to one
-docs version; the project instructions name the versions to read, every
+sides. Web fetches and all other outgoing traffic from the container reach only
+these hosts: the Anthropic API, the Python docs, the docs of the test tools
+both starters install (Playwright and pytest-django), and the docs of each
+side's stack. Both sides are Django projects, so both reach
+docs.djangoproject.com. Beyond that, the Citry side reaches citry.dev and the
+Vue docs, and the Django side htmx.org, alpinejs.dev and the docs of django-
+htmx and django-filter. The rules filter by host, so they cannot hold an agent
+to one docs version; the project instructions name the versions to read, every
 fetched URL is recorded and published with the results, and fetches of other
 versions are counted per side. `verify` also proves that web fetches work with
 only these hosts reachable.

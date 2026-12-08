@@ -1,0 +1,11 @@
+diff --git a/templates/base.html b/templates/base.html
+index 14be72e7243638e73824933cdba27f9a4155c445..c3717913bc1a6f841c03ee6566c818c443378177 100644
+--- a/templates/base.html
++++ b/templates/base.html
+@@ -36,5 +36,6 @@
+       {% block content %}
+       {% endblock content %}
+     </main>
++    <footer class="app-footer" data-testid="app-footer">Task tracker</footer>
+   </body>
+ </html>

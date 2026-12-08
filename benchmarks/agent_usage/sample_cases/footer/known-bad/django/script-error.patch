@@ -1,0 +1,19 @@
+diff --git a/templates/base.html b/templates/base.html
+index 14be72e7243638e73824933cdba27f9a4155c445..6fe054c78c48489364b4a9ec202a44c7eedb1dc5 100644
+--- a/templates/base.html
++++ b/templates/base.html
+@@ -36,5 +36,7 @@
+       {% block content %}
+       {% endblock content %}
+     </main>
++    <footer class="app-footer" data-testid="app-footer">Task tracker</footer>
++    <script src="{% static 'tracker/footer.js' %}"></script>
+   </body>
+ </html>
+diff --git a/tracker/static/tracker/footer.js b/tracker/static/tracker/footer.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..ad13b1e80abab550ed6fe982d805891eaa445307
+--- /dev/null
++++ b/tracker/static/tracker/footer.js
+@@ -0,0 +1 @@
++document.querySelector("[data-testid=missing]").remove();

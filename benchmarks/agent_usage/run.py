@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING
 
 import claude_code
+import first_round
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -31,6 +32,12 @@ ROOT = Path(__file__).resolve().parent
 REPOSITORY = ROOT.parents[1]
 IMAGE = "citry-agent-eval:local"
 PROXY_IMAGE = "citry-agent-eval-proxy:local"
+# The first round's images: one shared base and one image per stack.
+BASE_IMAGE = first_round.BASE_IMAGE
+STACK_IMAGES = first_round.STACK_IMAGES
+# A first-round attempt's run.json says so with this mode; every other run
+# is a September-style case run.
+FIRST_ROUND = "first-round"
 AUTH_VOLUME = "citry-agent-eval-auth"
 AGENTS = ("codex", "claude")
 ARMS = ("homepage", "llms", "full", "guidance", "skill", "inline", "skill-auto")
@@ -107,6 +114,10 @@ def bind(path: Path, target: str, *, readonly: bool = False) -> list[str]:
     return ["--mount", f"type=bind,src={source},dst={target}" + (",readonly" if readonly else "")]
 
 
+# The CPUs an attempt and its grading get; check-cases grades again with fewer.
+TRIAL_CPUS = 2
+
+
 def limits() -> list[str]:
     # Docker owns the execution boundary; no host socket or home is mounted.
     return [
@@ -115,7 +126,7 @@ def limits() -> list[str]:
         "--security-opt=no-new-privileges",
         "--pids-limit=512",
         "--memory=4g",
-        "--cpus=2",
+        f"--cpus={TRIAL_CPUS}",
         "--shm-size=256m",
         "--read-only",
         "--tmpfs=/tmp:rw,exec,mode=1777",
@@ -166,7 +177,8 @@ def agent_code_hash() -> str:
 
 def check_claude_options(args: argparse.Namespace) -> None:
     """Refuse Claude Code options before anything is written."""
-    if args.arm not in CLAUDE_ARMS:
+    # A first-round attempt has no arm: both stacks get the one shared prompt.
+    if getattr(args, "arm", None) is not None and args.arm not in CLAUDE_ARMS:
         raise ValueError(
             f"Arm {args.arm!r} installs a Codex skill, which Claude Code trials do not load. "
             f"Use one of: {', '.join(CLAUDE_ARMS)}"
@@ -205,6 +217,19 @@ def prepare_claude(args: argparse.Namespace, directory: Path, stack: str) -> dic
 
 def prepare(args: argparse.Namespace) -> Path:
     """Copy only declared starter files into the directory visible to the agent."""
+    if getattr(args, "stack", None):
+        return prepare_first_round(args)
+    if getattr(args, "case", None) not in CASES or getattr(args, "arm", None) not in ARMS:
+        raise ValueError(
+            "Give --case and --arm for a case run, or --stack, --cases-dir and --task for the first round"
+        )
+    # A case run keeps the September defaults; the first round sets its own.
+    if getattr(args, "timeout", None) is None:
+        args.timeout = 900
+    if getattr(args, "max_input_tokens", None) is None:
+        args.max_input_tokens = claude_code.DEFAULT_MAX_INPUT_TOKENS
+    if getattr(args, "max_output_tokens", None) is None:
+        args.max_output_tokens = claude_code.DEFAULT_MAX_OUTPUT_TOKENS
     if args.timeout <= 0:
         raise ValueError("timeout must be positive")
     agent = getattr(args, "agent", "codex")
@@ -252,10 +277,104 @@ def prepare(args: argparse.Namespace) -> Path:
     return directory
 
 
+def image_layers(image: str) -> list[str]:
+    """List an image's layers, so a stack image can be checked to start with the base image's layers."""
+    output = docker("image", "inspect", image, "--format", "{{json .RootFS.Layers}}", capture=True).stdout
+    return json.loads(output)
+
+
+def stack_image_ids(args: argparse.Namespace) -> dict[str, str]:
+    """
+    Resolve the base and stack image tags to the immutable IDs every record keeps.
+
+    Both stack images must be built on this base image, layer for layer, so
+    the record's claim that both sides share one base holds.
+    """
+    base = getattr(args, "base_image", BASE_IMAGE)
+    stacks = {stack: getattr(args, f"{stack}_image", STACK_IMAGES[stack]) for stack in first_round.STACKS}
+    layers = image_layers(base)
+    for image in stacks.values():
+        if image_layers(image)[: len(layers)] != layers:
+            raise ValueError(f"{image} is not built on {base}; build both with `run.py build --only stacks`")
+    return {"base": image_id(base), **{stack: image_id(image) for stack, image in stacks.items()}}
+
+
+def prepare_first_round(args: argparse.Namespace, *, images: dict[str, str] | None = None) -> Path:
+    """
+    Prepare one first-round attempt: a copy of the stack's starter and the shared prompt.
+
+    Every value the design leaves to the pre-registration (the token caps)
+    must be given; the time cap defaults to the design's 25 minutes.
+    """
+    if getattr(args, "agent", "claude") != "claude":
+        raise ValueError("The first round runs Claude Code; use --agent claude")
+    args.agent = "claude"
+    if args.stack not in first_round.STACKS:
+        raise ValueError(f"--stack must be one of: {', '.join(first_round.STACKS)}")
+    if getattr(args, "cases_dir", None) is None or getattr(args, "task", None) is None:
+        raise ValueError("A first-round attempt needs --cases-dir and --task")
+    if getattr(args, "max_input_tokens", None) is None or getattr(args, "max_output_tokens", None) is None:
+        raise ValueError(
+            "The first round's token caps are fixed in the pre-registration; give --max-input-tokens and "
+            "--max-output-tokens"
+        )
+    if getattr(args, "timeout", None) is None:
+        args.timeout = first_round.TIME_CAP_SECONDS
+    if args.timeout <= 0:
+        raise ValueError("timeout must be positive")
+    if args.effort not in EFFORTS["claude"]:
+        raise ValueError(f"claude effort must be one of {', '.join(EFFORTS['claude'])}")
+    check_claude_options(argparse.Namespace(**(vars(args) | {"arm": None})))
+    case = first_round.load_case(args.cases_dir, args.task)
+    images = images or stack_image_ids(args)
+    identifier = f"{case.name}-{args.stack}-{uuid.uuid4().hex[:10]}"
+    directory = args.out.resolve() / identifier
+    directory.mkdir(parents=True, exist_ok=False, mode=0o700)
+    workspace = directory / "workspace"
+    first_round.copy_starter(args.stack, workspace)
+    (directory / "prompt.md").write_text(first_round.prompt_text(case.task, args.timeout))
+    manifest = {
+        "id": identifier,
+        "mode": FIRST_ROUND,
+        "agent": "claude",
+        "stack": args.stack,
+        "case": case.name,
+        "task": case.name,
+        "model": args.model,
+        "effort": args.effort,
+        "timeout_seconds": args.timeout,
+        # The attempt runs in its stack's image; the record keeps all three
+        # IDs, since both sides must come from the same base layer.
+        "image": images[args.stack],
+        "image_tag": getattr(args, f"{args.stack}_image", STACK_IMAGES[args.stack]),
+        "images": images,
+        "created_at": stamp(),
+        "status": "prepared",
+        "docs_mode": "live-public",
+        "prompt_sha256": digest(directory / "prompt.md"),
+        "prompt_template_sha256": digest(first_round.PROMPT_TEMPLATE),
+        # Export and grading copy the starter again from the checkout, and
+        # refuse to go on if it no longer matches this hash.
+        "starter_sha256": first_round.tree_hash(workspace),
+        "case_sha256": case.sha256,
+        "cases_dir": str(args.cases_dir.resolve()),
+        "grader_sha256": first_round.grader_hash(),
+        "runner_sha256": digest(Path(__file__)),
+        "resources": {"cpus": 2, "memory": "4g"},
+    }
+    manifest.update(prepare_claude(args, directory, args.stack))
+    write_json(directory / "run.json", manifest)
+    print(directory)
+    return directory
+
+
 def load_run(directory: Path) -> tuple[Path, dict]:
     directory = directory.resolve()
     manifest = json.loads((directory / "run.json").read_text())
-    if manifest["case"] not in CASES or manifest["arm"] not in ARMS:
+    if manifest.get("mode") == FIRST_ROUND:
+        if manifest["stack"] not in first_round.STACKS or not first_round.NAME.fullmatch(manifest["task"]):
+            raise ValueError("Unknown stack or task in run.json")
+    elif manifest["case"] not in CASES or manifest["arm"] not in ARMS:
         raise ValueError("Unknown case or condition in run.json")
     if manifest.setdefault("agent", "codex") not in AGENTS:
         raise ValueError("Unknown agent in run.json")
@@ -682,7 +801,15 @@ def redact_file(path: Path, secrets: tuple[str, ...]) -> None:
 def contains_secret(path: Path, secret: str) -> bool:
     """Search a directory's regular files for the token, without following links."""
     needle = secret.encode()
-    return any(file.is_file() and not file.is_symlink() and needle in file.read_bytes() for file in path.rglob("*"))
+    for file in path.rglob("*"):
+        try:
+            if file.is_file() and not file.is_symlink() and needle in file.read_bytes():
+                return True
+        except OSError:
+            # A file the agent made unreadable must not stop the run's record
+            # from being written; the harness cannot read it either.
+            continue
+    return False
 
 
 def proxy_summary(path: Path) -> dict:
@@ -701,6 +828,30 @@ def proxy_summary(path: Path) -> dict:
         key = f"{entry['event']}_{entry.get('decision')}"
         counts[key] = counts.get(key, 0) + 1
     return hosts
+
+
+def tools() -> first_round.Tools:
+    """The Docker command and container limits, for first_round's containers."""
+    return first_round.Tools(executable=DOCKER, limits=limits, bind=bind)
+
+
+def export_attempt(directory: Path, manifest: dict) -> dict:
+    """Export an attempt's change; a failure is recorded, not raised, so cleanup still finishes."""
+    try:
+        return first_round.export_patch(
+            tools(),
+            manifest["image"],
+            directory / "workspace",
+            manifest["stack"],
+            directory / "patch",
+            "citry-export-" + manifest["id"],
+            starter_sha256=manifest["starter_sha256"],
+        )
+    except (subprocess.CalledProcessError, OSError, ValueError) as error:
+        # git's own message says which file it could not read.
+        log = directory / "patch/export-warnings.log"
+        detail = log.read_text(errors="replace")[-1000:] if log.is_file() and not log.is_symlink() else ""
+        return {"status": "error", "error": f"{type(error).__name__}: {str(error)[:500]}", "git": detail}
 
 
 def run_claude(args: argparse.Namespace, directory: Path, manifest: dict) -> None:
@@ -899,6 +1050,11 @@ def run_claude(args: argparse.Namespace, directory: Path, manifest: dict) -> Non
             raise
         else:
             lock.rmdir()
+            if manifest.get("mode") == FIRST_ROUND and timer_started:
+                # Every attempt that started, whether it finished, hit a cap or
+                # crashed, has its change exported now, once nothing can write
+                # to the workspace, so it can be graded in its final state.
+                manifest["patch"] = export_attempt(directory, manifest)
         finally:
             # The proxy writes its own log, so the harness removes the token
             # from it afterwards, in case the agent put it into a URL.
@@ -911,8 +1067,124 @@ def run_claude(args: argparse.Namespace, directory: Path, manifest: dict) -> Non
     print(f"{manifest['status']}: {directory}")
 
 
+def result_row(manifest: dict, grade: dict | None) -> dict:
+    """
+    One first-round attempt as one row: what the design's win rule and cost check read.
+
+    An attempt that was not graded (contaminated, or stopped by the harness)
+    still gets a row, with `graded` false, so missing attempts are counted.
+    """
+    usage = manifest.get("usage") or {}
+    row = {
+        key: manifest.get(key)
+        for key in (
+            "id",
+            "task",
+            "stack",
+            "model",
+            "effort",
+            "status",
+            "finished",
+            "cap_fired",
+            "elapsed_seconds",
+            "started_at",
+            "stage",
+            "plan",
+            "order",
+            "block",
+            "repetition",
+            "seed",
+            "rerun_of",
+            "scored_as_agent_caused",
+            "images",
+            "prompt_sha256",
+            "case_sha256",
+            "claude_code_version",
+        )
+    }
+    row["contaminated"] = manifest.get("status") == "contaminated"
+    row["usage"] = usage
+    # The cost check counts every token the usage events report.
+    row["tokens"] = sum(
+        usage.get(key, 0)
+        for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+    )
+    row["patch"] = manifest.get("patch")
+    row["graded"] = grade is not None
+    if grade is not None:
+        row.update(
+            {
+                key: grade.get(key)
+                for key in (
+                    "patch_applied",
+                    "app_started",
+                    "all_failed",
+                    "failed_share",
+                    "failed",
+                    "flaky",
+                    "flake_reruns",
+                    "grader_sha256",
+                )
+            }
+        )
+        row["requirements"] = {name: result["passed"] for name, result in grade["requirements"].items()}
+        row["tries"] = {name: result["tries"] for name, result in grade["requirements"].items()}
+    return row
+
+
+def grade_first_round(args: argparse.Namespace, directory: Path, manifest: dict) -> None:
+    """Grade a first-round attempt's exported patch on a clean copy of its starter."""
+    if manifest["status"] in {"prepared", "running", "preflight_error", "cleanup_error"}:
+        raise ValueError("Grade only a stopped attempt")
+    if manifest["status"] == "contaminated":
+        raise ValueError("A contaminated attempt is kept for inspection but not scored")
+    if manifest["status"] not in SCORED_STATUSES:
+        # Any other ending may be the agent's doing or the infrastructure's.
+        # Deciding before the grade is known keeps the choice from depending
+        # on the result, so it is a flag, and the row records it.
+        if not getattr(args, "agent_caused", False):
+            raise ValueError(
+                f"Status {manifest['status']!r} may be an infrastructure failure. Decide before grading: "
+                "pass --agent-caused to score it, or run it again with `rerun`"
+            )
+        manifest["scored_as_agent_caused"] = True
+        write_json(directory / "run.json", manifest)
+    patch = manifest.get("patch") or {}
+    if patch.get("status") != "exported":
+        raise ValueError("This attempt has no exported patch; it counts as an infrastructure failure")
+    if digest(directory / "patch/changes.patch") != patch["sha256"]:
+        raise ValueError("The exported patch changed since the attempt ended")
+    cases_dir = getattr(args, "cases_dir", None) or Path(manifest["cases_dir"])
+    case = first_round.load_case(cases_dir, manifest["task"])
+    if case.sha256 != manifest["case_sha256"]:
+        raise ValueError("The task's case directory changed since preparation; grade with the original")
+    if first_round.grader_hash() != manifest["grader_sha256"]:
+        raise ValueError("The grader changed since preparation; grade with the original grader")
+    record = first_round.grade_patch(
+        tools(),
+        case=case,
+        stack=manifest["stack"],
+        stack_image=manifest["image"],
+        base_image=manifest["images"]["base"],
+        patch=directory / "patch/changes.patch",
+        out=directory / "grade",
+        name="citry-grade-" + manifest["id"],
+        starter_sha256=manifest["starter_sha256"],
+    )
+    record["graded_at"] = stamp()
+    # The row is built by run.py, so the record names the run.py that built it.
+    record["runner_sha256"] = digest(Path(__file__))
+    write_json(directory / "grade/result.json", record)
+    row = result_row(manifest, record)
+    write_json(directory / "row.json", row)
+    print(json.dumps(row, indent=2))
+
+
 def grade(args: argparse.Namespace) -> None:
     directory, manifest = load_run(args.directory)
+    if manifest.get("mode") == FIRST_ROUND:
+        grade_first_round(args, directory, manifest)
+        return
     if manifest["status"] in {"prepared", "running", "preflight_error", "cleanup_error"}:
         raise ValueError("Grade only a stopped submission")
     if manifest["status"] == "contaminated":
@@ -1010,10 +1282,318 @@ def plan(args: argparse.Namespace) -> None:
     print(f"Plan saved to {target}. No model calls started.")
 
 
+def check_case_record(path: Path, tasks: list[str], cases_dir: Path, images: dict[str, str]) -> dict:
+    """
+    Refuse a batch unless check-cases passed on these very cases, images and grader.
+
+    The record names the case hashes, image IDs and grader hash it checked,
+    so a case or image changed after the check sends the person back to it.
+    """
+    record = json.loads(path.read_text())
+    if not record.get("passed"):
+        raise ValueError(f"{path} records a failed check-cases run")
+    if record.get("images") != images:
+        raise ValueError(f"{path} checked other images; run check-cases again with these images")
+    if record.get("grader_sha256") != first_round.grader_hash():
+        raise ValueError(f"{path} checked another grader; run check-cases again")
+    if record.get("starters") != first_round.starter_hashes():
+        raise ValueError(f"{path} checked other starters; run check-cases again")
+    if not record.get("slow_cpus") or float(record["slow_cpus"]) >= TRIAL_CPUS:
+        raise ValueError(
+            f"{path} did not grade the reference patches with fewer than {TRIAL_CPUS} CPUs; run check-cases again"
+        )
+    for task in tasks:
+        checked = record.get("cases", {}).get(task, {}).get("sha256")
+        if checked != first_round.load_case(cases_dir, task).sha256:
+            raise ValueError(f"{path} did not check task {task!r} as it is now; run check-cases again")
+    return record
+
+
+def schedule(args: argparse.Namespace) -> None:
+    """
+    Prepare a first-round batch: every attempt, in shuffled blocks, with no model call.
+
+    Each block holds both stacks of one task. The order comes from the
+    seed, and `execute` later starts at most --attempts-per-window attempts
+    in any --window-hours span.
+    """
+    cases_dir = args.cases_dir.resolve()
+    tasks = args.tasks or first_round.case_names(cases_dir)
+    if args.window_hours <= 0:
+        raise ValueError("--window-hours must be positive")
+    if args.attempts_per_window <= 0 or args.attempts_per_window % len(first_round.STACKS):
+        raise ValueError(f"--attempts-per-window must be a positive multiple of {len(first_round.STACKS)}")
+    images = stack_image_ids(args)
+    check_case_record(args.case_check, tasks, cases_dir, images)
+    blocks = first_round.block_order(tasks, args.attempts_per_task, args.seed)
+    plan_id = f"plan-{uuid.uuid4().hex[:10]}"
+    planned: list[list[str]] = []
+    order = 0
+    for number, block in enumerate(blocks, start=1):
+        directories = []
+        for attempt in block:
+            values = vars(args) | {"stack": attempt["stack"], "task": attempt["task"], "cases_dir": cases_dir}
+            directory = prepare_first_round(argparse.Namespace(**values), images=images)
+            path, manifest = load_run(directory)
+            order += 1
+            # The stage and plan keep calibration, pilot and scored rows apart
+            # when they share a model, effort and output directory.
+            manifest.update(
+                repetition=attempt["repetition"],
+                block=number,
+                order=order,
+                seed=args.seed,
+                stage=args.stage,
+                plan=plan_id,
+            )
+            write_json(path / "run.json", manifest)
+            directories.append(str(directory))
+        planned.append(directories)
+    target = args.out.resolve() / f"{plan_id}.json"
+    write_json(
+        target,
+        {
+            "kind": FIRST_ROUND,
+            "id": plan_id,
+            "stage": args.stage,
+            "created_at": stamp(),
+            "seed": args.seed,
+            "tasks": tasks,
+            "attempts_per_task": args.attempts_per_task,
+            "attempts_per_window": args.attempts_per_window,
+            "window_hours": args.window_hours,
+            "cases_dir": str(cases_dir),
+            "case_check": str(args.case_check.resolve()),
+            "images": images,
+            "blocks": planned,
+            "runs": [directory for block in planned for directory in block],
+            # Attempts a rerun replaced; their starts still count against the
+            # usage window.
+            "replaced": [],
+        },
+    )
+    print(f"Plan saved to {target}. No model calls started.")
+
+
+def started_within(manifests: list[dict], hours: float, now: datetime) -> list[datetime]:
+    """Start times of the attempts that started in the last `hours`."""
+    starts = []
+    for manifest in manifests:
+        if manifest.get("started_at"):
+            started = datetime.fromisoformat(manifest["started_at"])
+            if (now - started).total_seconds() < hours * 3600:
+                starts.append(started)
+    return starts
+
+
+def next_blocks(
+    batch: dict, manifests: dict[str, dict], now: datetime, replaced: list[dict] | None = None
+) -> list[list[str]]:
+    """
+    Pick the attempts this call of `execute` may start.
+
+    At most `attempts_per_window` attempts start in any `window_hours`
+    span, counted from each attempt's recorded start. Attempts start in
+    plan order and in whole blocks, so both stacks of a task run in the same
+    usage window. A block that a stopped batch left half done finishes first.
+    """
+    recent = started_within([*manifests.values(), *(replaced or [])], batch["window_hours"], now)
+    budget = batch["attempts_per_window"] - len(recent)
+    chosen: list[list[str]] = []
+    for block in batch["blocks"]:
+        pending = [directory for directory in block if manifests[directory]["status"] == "prepared"]
+        if not pending:
+            continue
+        if len(pending) > budget:
+            break
+        chosen.append(pending)
+        budget -= len(pending)
+    if not chosen and recent and any(manifests[d]["status"] == "prepared" for d in manifests):
+        earliest = min(recent)
+        ready = earliest.timestamp() + batch["window_hours"] * 3600
+        raise ValueError(
+            f"{len(recent)} attempts started in the last {batch['window_hours']} hours, the most this plan allows. "
+            f"The next block can start after {datetime.fromtimestamp(ready, timezone.utc).isoformat()}"
+        )
+    return chosen
+
+
+def execute_first_round(args: argparse.Namespace, batch: dict) -> None:
+    """
+    Start the attempts the usage budget allows, and grade each.
+
+    Before any attempt starts, the check-cases record must match and
+    `preflight` must pass.
+    """
+    manifests = {directory: load_run(Path(directory))[1] for directory in batch["runs"]}
+    replaced = [load_run(Path(directory))[1] for directory in batch.get("replaced", [])]
+    cases_dir = Path(batch["cases_dir"])
+    images = dict(batch["images"])
+    check_case_record(Path(batch["case_check"]), batch["tasks"], cases_dir, images)
+    chosen = next_blocks(batch, manifests, datetime.now(timezone.utc), replaced)
+    if not chosen:
+        print("Every attempt in this plan has run.")
+        return
+    # Both starters and the acceptance suite must pass before any attempt,
+    # each time a window starts, so a broken image or starter stops the batch.
+    record = first_round.preflight(
+        tools(),
+        base_image=images["base"],
+        stack_images={stack: images[stack] for stack in first_round.STACKS},
+        out=args.plan.resolve().parent / f"preflight-{uuid.uuid4().hex[:10]}",
+        name="citry-preflight-" + uuid.uuid4().hex[:8],
+    )
+    if not record["passed"]:
+        failed = [name for name, passed in record["checks"].items() if not passed]
+        raise ValueError(f"Preflight failed ({', '.join(failed)}); no attempt started")
+    directories = [directory for block in chosen for directory in block]
+    options = [
+        argparse.Namespace(
+            directory=Path(directory),
+            auth_volume=args.auth_volume,
+            token_file=getattr(args, "token_file", None),
+            cases_dir=cases_dir,
+        )
+        for directory in directories
+    ]
+    print(f"Starting {len(options)} attempts in {len(chosen)} blocks.", flush=True)
+    parallel = getattr(args, "parallel", 1)
+    if parallel == 1:
+        for option in options:
+            run(option)
+            _, manifest = load_run(option.directory)
+            if manifest["status"] not in SCORED_STATUSES:
+                raise ValueError(f"Batch stopped after {manifest['id']}: {manifest['status']}")
+            grade(option)
+        return
+    execute_parallel(options, parallel)
+
+
+def rerun(args: argparse.Namespace) -> None:
+    """
+    Prepare the one logged rerun the design gives an infrastructure failure.
+
+    The new attempt has the same stack, task, model, effort, caps and images,
+    and takes the old one's place in its plan's block, so `execute` runs it
+    next. An attempt that is itself a rerun gets none: if it failed for an
+    infrastructure reason too, it is reported as missing.
+    """
+    directory, manifest = load_run(args.directory)
+    if manifest.get("mode") != FIRST_ROUND:
+        raise ValueError("rerun is for first-round attempts")
+    if manifest["status"] in {"prepared", "running"}:
+        raise ValueError("This attempt has not ended")
+    if (directory / "grade").exists():
+        # The design decides on a rerun before anyone sees the grade.
+        raise ValueError("This attempt was already graded, so it cannot be rerun")
+    if manifest.get("rerun_of"):
+        raise ValueError("This attempt is already a rerun; the design reports it as missing")
+    if manifest.get("rerun_by"):
+        raise ValueError(f"This attempt was already rerun as {manifest['rerun_by']}")
+    if not args.reason.strip():
+        raise ValueError("Give the infrastructure reason for the rerun with --reason")
+    values = argparse.Namespace(
+        agent="claude",
+        stack=manifest["stack"],
+        task=manifest["task"],
+        cases_dir=Path(manifest["cases_dir"]),
+        model=manifest["model"],
+        effort=manifest["effort"],
+        timeout=manifest["timeout_seconds"],
+        max_input_tokens=manifest["max_input_tokens"],
+        max_output_tokens=manifest["max_output_tokens"],
+        out=directory.parent,
+        proxy_image=manifest["proxy_image_tag"],
+    )
+    new = prepare_first_round(values, images=manifest["images"])
+    path, fresh = load_run(new)
+    fresh.update(
+        {key: manifest.get(key) for key in ("stage", "plan", "order", "block", "repetition", "seed")},
+        rerun_of=manifest["id"],
+        rerun_reason=args.reason.strip(),
+    )
+    write_json(path / "run.json", fresh)
+    manifest.update(rerun_by=fresh["id"], rerun_reason=args.reason.strip())
+    write_json(directory / "run.json", manifest)
+    if args.plan:
+        batch = json.loads(args.plan.read_text())
+        old = str(directory)
+        if old not in batch["runs"]:
+            raise ValueError(f"{directory} is not in {args.plan}")
+        batch["blocks"] = [[str(new) if entry == old else entry for entry in block] for block in batch["blocks"]]
+        batch["runs"] = [str(new) if entry == old else entry for entry in batch["runs"]]
+        batch.setdefault("replaced", []).append(old)
+        write_json(args.plan, batch)
+    print(new)
+
+
+def preflight_command(args: argparse.Namespace) -> None:
+    images = stack_image_ids(args)
+    record = first_round.preflight(
+        tools(),
+        base_image=images["base"],
+        stack_images={stack: images[stack] for stack in first_round.STACKS},
+        out=args.out.resolve() / f"preflight-{uuid.uuid4().hex[:10]}",
+        name="citry-preflight-" + uuid.uuid4().hex[:8],
+    )
+    print(json.dumps(record, indent=2))
+    if not record["passed"]:
+        raise ValueError("Preflight failed")
+
+
+def check_cases_command(args: argparse.Namespace) -> None:
+    images = stack_image_ids(args)
+    cases_dir = args.cases_dir.resolve()
+    identifier = uuid.uuid4().hex[:10]
+    record = first_round.check_cases(
+        tools(),
+        cases_dir=cases_dir,
+        names=args.tasks or first_round.case_names(cases_dir),
+        base_image=images["base"],
+        stack_images={stack: images[stack] for stack in first_round.STACKS},
+        out=args.out.resolve() / f"check-cases-{identifier}",
+        name="citry-check-" + identifier[:8],
+        slow_cpus=args.slow_cpus,
+    )
+    record["checked_at"] = stamp()
+    target = args.out.resolve() / f"check-cases-{identifier}.json"
+    write_json(target, record)
+    print(json.dumps({key: record[key] for key in ("passed", "problems")}, indent=2))
+    print(f"Record saved to {target}")
+    if not record["passed"]:
+        raise ValueError("check-cases failed: " + "; ".join(record["problems"]))
+
+
+def grade_patch_command(args: argparse.Namespace) -> None:
+    """Grade one patch file, such as a reference patch being written, without an attempt."""
+    images = stack_image_ids(args)
+    case = first_round.load_case(args.cases_dir.resolve(), args.task)
+    identifier = uuid.uuid4().hex[:10]
+    record = first_round.grade_patch(
+        tools(),
+        case=case,
+        stack=args.stack,
+        stack_image=images[args.stack],
+        base_image=images["base"],
+        patch=args.patch.resolve() if args.patch else None,
+        out=args.out.resolve() / f"grade-{case.name}-{args.stack}-{identifier}",
+        name="citry-grade-" + identifier,
+        cpus=args.cpus,
+    )
+    print(
+        json.dumps({key: record[key] for key in ("failed", "flaky", "failed_share", "app_started", "runs")}, indent=2)
+    )
+
+
 def report(args: argparse.Namespace) -> None:
     rows = []
     for path in sorted(args.out.resolve().glob("*/run.json")):
         manifest = json.loads(path.read_text())
+        if manifest.get("mode") == FIRST_ROUND:
+            grading = path.parent / "grade/result.json"
+            result = json.loads(read_artifact(grading)) if grading.is_file() and not grading.is_symlink() else None
+            rows.append(result_row(manifest, result))
+            continue
         grading = path.parent / "grade/result.json"
         try:
             result = json.loads(read_artifact(grading)) if grading.exists() or grading.is_symlink() else {}
@@ -1050,6 +1630,9 @@ def execute(args: argparse.Namespace) -> None:
     parallel = getattr(args, "parallel", 1)
     if parallel < 1:
         raise ValueError("parallel must be positive")
+    if batch.get("kind") == FIRST_ROUND:
+        execute_first_round(args, batch)
+        return
     options = [
         argparse.Namespace(
             directory=Path(directory), auth_volume=args.auth_volume, token_file=getattr(args, "token_file", None)
@@ -1120,12 +1703,27 @@ def execute_parallel(options: list[argparse.Namespace], parallel: int) -> None:
         raise ValueError(f"Batch stopped after {', '.join(halted) or errors[0]}")
 
 
+def add_image_options(command: argparse.ArgumentParser) -> None:
+    """The first round's three image tags, which every record turns into IDs."""
+    command.add_argument("--base-image", default=BASE_IMAGE)
+    for stack in first_round.STACKS:
+        command.add_argument(f"--{stack}-image", default=STACK_IMAGES[stack])
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    build = sub.add_parser("build", help="Build the trial and proxy images from their isolated contexts")
+    build = sub.add_parser("build", help="Build the trial, stack and proxy images from their isolated contexts")
     build.add_argument("--image", default=IMAGE)
     build.add_argument("--proxy-image", default=PROXY_IMAGE)
+    add_image_options(build)
+    build.add_argument(
+        "--only",
+        choices=("cases", "proxy", "stacks"),
+        nargs="+",
+        default=["cases", "proxy", "stacks"],
+        help="cases: the September image; stacks: the first round's base and stack images",
+    )
     auth = sub.add_parser("login", help="Authenticate before any timed runs")
     auth.add_argument("--agent", choices=AGENTS, default="codex")
     auth.add_argument("--image", default=IMAGE)
@@ -1135,38 +1733,89 @@ def main() -> None:
     verification = sub.add_parser("verify", help="Test the harness and reference solutions without model calls")
     verification.add_argument("--image", default=IMAGE)
     verification.add_argument("--proxy-image", default=PROXY_IMAGE)
+    add_image_options(verification)
     execution = sub.add_parser("execute", help="Run and grade every prepared trial in plan order")
     execution.add_argument("plan", type=Path)
     execution.add_argument("--auth-volume", default=AUTH_VOLUME)
     execution.add_argument("--token-file", type=Path)
     execution.add_argument("--parallel", type=int, default=1, help="Claude Code attempts to run at once")
-    for name in ("prepare", "plan"):
+    for name in ("prepare", "plan", "schedule"):
         command = sub.add_parser(name)
-        command.add_argument("--agent", choices=AGENTS, default="codex")
+        command.add_argument("--agent", choices=AGENTS, default="claude" if name == "schedule" else "codex")
         command.add_argument("--image", default=IMAGE)
         command.add_argument("--proxy-image", default=PROXY_IMAGE)
+        add_image_options(command)
         command.add_argument("--model", required=True)
         command.add_argument(
             "--effort", choices=sorted(set(EFFORTS["codex"]) | set(EFFORTS["claude"])), default="high"
         )
-        command.add_argument("--timeout", type=int, default=900)
-        command.add_argument("--max-input-tokens", type=int, default=claude_code.DEFAULT_MAX_INPUT_TOKENS)
-        command.add_argument("--max-output-tokens", type=int, default=claude_code.DEFAULT_MAX_OUTPUT_TOKENS)
+        # Left unset, a case run uses 900 seconds and the first round 25 minutes.
+        command.add_argument("--timeout", type=int)
+        # Left unset, a case run uses the default caps; the first round
+        # refuses to start without them, since its caps are pre-registered.
+        command.add_argument("--max-input-tokens", type=int)
+        command.add_argument("--max-output-tokens", type=int)
         command.add_argument("--out", type=Path, default=ROOT / "runs")
         if name == "prepare":
-            command.add_argument("--case", choices=CASES, required=True)
-            command.add_argument("--arm", choices=ARMS, required=True)
-        else:
+            command.add_argument("--case", choices=CASES)
+            command.add_argument("--arm", choices=ARMS)
+            command.add_argument("--stack", choices=first_round.STACKS, help="First round: the starter to work in")
+            command.add_argument("--cases-dir", type=Path, help="First round: the private task directories")
+            command.add_argument("--task", help="First round: a task directory's name")
+        elif name == "plan":
             command.add_argument("--cases", choices=CASES, nargs="+", default=["cards", "browser"])
             command.add_argument("--arms", choices=ARMS, nargs="+", default=["homepage", "llms"])
             command.add_argument("--repetitions", type=int, default=2)
             command.add_argument("--seed", type=int, default=17)
+        else:
+            command.add_argument("--cases-dir", type=Path, required=True)
+            command.add_argument("--tasks", nargs="+", help="Task names; all tasks in --cases-dir when left out")
+            command.add_argument("--attempts-per-task", type=int, required=True, help="Attempts per task per stack")
+            command.add_argument("--seed", type=int, required=True)
+            command.add_argument("--attempts-per-window", type=int, required=True)
+            command.add_argument("--window-hours", type=float, required=True)
+            command.add_argument(
+                "--case-check", type=Path, required=True, help="The passing record check-cases wrote for these cases"
+            )
+            command.add_argument("--stage", choices=("calibration", "pilot", "scored"), required=True)
     for name in ("run", "grade"):
         command = sub.add_parser(name)
         command.add_argument("directory", type=Path)
         if name == "run":
             command.add_argument("--auth-volume", default=AUTH_VOLUME)
             command.add_argument("--token-file", type=Path)
+        else:
+            command.add_argument("--cases-dir", type=Path, help="First round: where the task's hidden checks are")
+            command.add_argument(
+                "--agent-caused",
+                action="store_true",
+                help="First round: score an attempt that ended outside completed, timeout and token_cap",
+            )
+    command = sub.add_parser("rerun", help="First round: prepare the one rerun of an infrastructure failure")
+    command.add_argument("directory", type=Path)
+    command.add_argument("--reason", required=True, help="The infrastructure signal, such as a usage-limit error")
+    command.add_argument("--plan", type=Path, help="The plan whose block the new attempt joins")
+    command = sub.add_parser("preflight", help="First round: check both starters and the acceptance suite")
+    add_image_options(command)
+    command.add_argument("--out", type=Path, default=ROOT / "runs")
+    command = sub.add_parser("check-cases", help="First round: grade every case's reference and known-bad patches")
+    add_image_options(command)
+    command.add_argument("--cases-dir", type=Path, required=True)
+    command.add_argument("--tasks", nargs="+")
+    command.add_argument(
+        "--slow-cpus",
+        default=first_round.SLOW_CPUS,
+        help="CPUs for the second, slow grading of each reference patch",
+    )
+    command.add_argument("--out", type=Path, default=ROOT / "runs")
+    command = sub.add_parser("grade-patch", help="First round: grade one patch file on one stack")
+    add_image_options(command)
+    command.add_argument("--cases-dir", type=Path, required=True)
+    command.add_argument("--task", required=True)
+    command.add_argument("--stack", choices=first_round.STACKS, required=True)
+    command.add_argument("--patch", type=Path, help="Leave out to grade the unchanged starter")
+    command.add_argument("--cpus")
+    command.add_argument("--out", type=Path, default=ROOT / "runs")
     command = sub.add_parser("report")
     command.add_argument("--out", type=Path, default=ROOT / "runs")
     args = parser.parse_args()
@@ -1176,12 +1825,23 @@ def main() -> None:
         "run": run,
         "grade": grade,
         "plan": plan,
+        "schedule": schedule,
         "report": report,
         "execute": execute,
+        "preflight": preflight_command,
+        "check-cases": check_cases_command,
+        "grade-patch": grade_patch_command,
+        "rerun": rerun,
     }
     if args.command == "build":
-        docker("build", "-t", args.image, str(ROOT / "image"))
-        docker("build", "-t", args.proxy_image, str(ROOT / "proxy"))
+        if "cases" in args.only:
+            docker("build", "-t", args.image, str(ROOT / "image"))
+        if "proxy" in args.only:
+            docker("build", "-t", args.proxy_image, str(ROOT / "proxy"))
+        if "stacks" in args.only:
+            first_round.build_stacks(
+                docker, args.base_image, {stack: getattr(args, f"{stack}_image") for stack in first_round.STACKS}
+            )
     elif args.command == "verify":
         call(
             [sys.executable, "-m", "unittest", "discover", "-s", str(ROOT / "tests"), "-v"],
@@ -1190,6 +1850,11 @@ def main() -> None:
                 "CITRY_AGENT_EVAL_DOCKER": "1",
                 "CITRY_AGENT_EVAL_IMAGE": args.image,
                 "CITRY_AGENT_EVAL_PROXY_IMAGE": args.proxy_image,
+                "CITRY_AGENT_EVAL_BASE_IMAGE": args.base_image,
+                **{
+                    f"CITRY_AGENT_EVAL_{stack.upper()}_IMAGE": getattr(args, f"{stack}_image")
+                    for stack in first_round.STACKS
+                },
             },
         )
     else:

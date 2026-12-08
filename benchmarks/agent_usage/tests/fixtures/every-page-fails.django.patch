@@ -1,0 +1,30 @@
+diff --git a/config/broken.py b/config/broken.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..5cd424db2069162c86a908e7bd29d6e61d559c3f
+--- /dev/null
++++ b/config/broken.py
+@@ -0,0 +1,12 @@
++"""Answer 500 for every page but the login page and static files."""
++
++from django.http import HttpResponseServerError
++
++
++def every_page_fails(get_response):
++    def middleware(request):
++        if request.path.startswith(("/login/", "/static/")):
++            return get_response(request)
++        return HttpResponseServerError("broken")
++
++    return middleware
+diff --git a/config/settings.py b/config/settings.py
+index 14eda66d1271838a93e8b20b4dc41804d0067e13..2922744938e5dd45308c688229aa84e0931ecdf2 100644
+--- a/config/settings.py
++++ b/config/settings.py
+@@ -49,6 +49,7 @@ MIDDLEWARE = [
+     "django_htmx.middleware.HtmxMiddleware",
+     # Listed after HtmxMiddleware, which sets request.htmx before this runs.
+     "tracker.middleware.HtmxLoginRedirectMiddleware",
++    "config.broken.every_page_fails",
+ ]
+ 
+ ROOT_URLCONF = "config.urls"

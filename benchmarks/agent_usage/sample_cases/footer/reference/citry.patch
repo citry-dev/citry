@@ -1,0 +1,12 @@
+diff --git a/tracker/components/layout.py b/tracker/components/layout.py
+index 0f89862d718d1e343552dac5b7e00b5627d0863d..4ae734b571215027d23a1cc06874e3a42310bcf2 100644
+--- a/tracker/components/layout.py
++++ b/tracker/components/layout.py
+@@ -73,6 +73,7 @@ class PageLayout(Component):
+           <main class="page">
+             <c-slot />
+           </main>
++          <footer class="app-footer" data-testid="app-footer">Task tracker</footer>
+           <c-js />
+         </body>
+       </html>

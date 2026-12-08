@@ -1,0 +1,17 @@
+# Everything the app and its checkers need. requirements.lock pins the
+# full set; regenerate it with the command at the top of that file.
+
+# The app
+django==6.1.3
+citry==1.3.0
+
+# Tests
+pytest
+pytest-django
+pytest-playwright
+playwright
+
+# Checkers
+ruff
+pyright[nodejs]
+django-types
