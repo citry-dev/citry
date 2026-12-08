@@ -656,13 +656,14 @@ def install_trust(name: str, directory: Path, certificate: Path) -> None:
     (trust / "ca-bundle.pem").write_text(system.rstrip("\n") + "\n" + authority)
 
 
-def pump(stream: IO[bytes], target: Path, handle: Callable[[str], str]) -> None:
-    """Copy a process stream to a file line by line, passing each line through `handle`."""
+def pump(stream: IO[bytes], target: Path, handle: Callable[[str], str | None]) -> None:
+    """Copy a process stream to a file line by line, through `handle`, which may leave a line out."""
     with target.open("w", encoding="utf-8") as output:
         for raw in stream:
-            line = raw.decode("utf-8", errors="replace").rstrip("\n")
-            output.write(handle(line) + "\n")
-            output.flush()
+            line = handle(raw.decode("utf-8", errors="replace").rstrip("\n"))
+            if line is not None:
+                output.write(line + "\n")
+                output.flush()
 
 
 def kill(name: str) -> None:
@@ -864,6 +865,7 @@ def run_claude(args: argparse.Namespace, directory: Path, manifest: dict) -> Non
             total_cost_usd=result.get("total_cost_usd"),
             tool_uses=monitor.tool_uses,
             malformed_lines=monitor.malformed_lines,
+            transcript_deltas_left_out=monitor.dropped_deltas,
             finished=claude_code.finished(status, monitor.result, final_message),
             unfinished_statement=claude_code.unfinished_statement(final_message),
         )

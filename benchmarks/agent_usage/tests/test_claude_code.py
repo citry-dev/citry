@@ -67,7 +67,7 @@ def monitor(max_input: int = 1_000, max_output: int = 100) -> claude_code.Stream
     )
 
 
-def feed(stream: claude_code.StreamMonitor, *events: object) -> list[str]:
+def feed(stream: claude_code.StreamMonitor, *events: object) -> list[str | None]:
     return [stream.feed(json.dumps(event)) for event in events]
 
 
@@ -200,12 +200,34 @@ class RecordTests(unittest.TestCase):
             "type": "user",
             "message": {"content": [{"type": "tool_result", "content": f"{claude_code.TOKEN_VARIABLE}={TOKEN}\n"}]},
         }
-        lines = feed(stream, tool_result)
-        self.assertNotIn(TOKEN, lines[0])
-        self.assertIn(claude_code.REDACTED, lines[0])
+        line = stream.feed(json.dumps(tool_result))
+        assert line is not None  # noqa: S101 - a tool result is always kept
+        self.assertNotIn(TOKEN, line)
+        self.assertIn(claude_code.REDACTED, line)
         # A token the harness did not hand out is removed too.
         other = "sk-ant-api03-" + "Z" * 40
         self.assertNotIn(other, claude_code.redact(f"key {other}", ()))
+
+    def test_content_deltas_are_left_out_of_the_transcript(self) -> None:
+        # A token split across small deltas would pass redaction piece by piece.
+        stream = monitor(max_input=1_000_000, max_output=1_000)
+        start = {"type": "message_start", "message": {"id": "msg_1", "usage": {"input_tokens": 5}}}
+        pieces = [TOKEN[index : index + 9] for index in range(0, len(TOKEN), 9)]
+        deltas = [
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": piece}}
+            for piece in pieces
+        ]
+        lines = feed(
+            stream,
+            {"type": "stream_event", "event": start},
+            *({"type": "stream_event", "event": delta} for delta in deltas),
+            {"type": "stream_event", "event": {"type": "message_delta", "usage": {"output_tokens": 30}}},
+        )
+        kept = [line for line in lines if line is not None]
+        self.assertEqual(len(kept), 2)
+        self.assertNotIn(pieces[1], "".join(kept))
+        self.assertEqual(stream.dropped_deltas, len(pieces))
+        self.assertEqual(stream.usage()["output_tokens"], 30)
 
     def test_finished_rule(self) -> None:
         success = {"type": "result", "subtype": "success", "is_error": False}

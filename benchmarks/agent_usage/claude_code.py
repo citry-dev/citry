@@ -436,9 +436,11 @@ class StreamMonitor:
     tool_uses: dict[str, int] = field(default_factory=dict)
     missing_tools: list[str] = field(default_factory=list)
     current_message: str | None = None
+    dropped_deltas: int = 0
     stop_reason: str | None = None
 
-    def feed(self, line: str) -> str:
+    def feed(self, line: str) -> str | None:
+        """Read one line, and return it for the transcript, or None to leave it out."""
         line = redact(line, self.secrets)
         try:
             event = json.loads(line)
@@ -446,11 +448,22 @@ class StreamMonitor:
             if line.strip():
                 self.malformed_lines += 1
             return line
-        if isinstance(event, dict):
-            self.read(event)
-        else:
+        if not isinstance(event, dict):
             self.malformed_lines += 1
+            return line
+        self.read(event)
+        if event.get("type") == "stream_event" and not self.keeps_stream_event(event.get("event")):
+            # A content delta holds a few characters of text or tool input,
+            # so a token split across deltas would pass redaction piece by
+            # piece. The complete `assistant` events carry the same content.
+            self.dropped_deltas += 1
+            return None
         return line
+
+    @staticmethod
+    def keeps_stream_event(event: object) -> bool:
+        """Keep only the raw events that carry usage, not content."""
+        return isinstance(event, dict) and event.get("type") in {"message_start", "message_delta", "message_stop"}
 
     def read(self, event: dict) -> None:
         kind = event.get("type")

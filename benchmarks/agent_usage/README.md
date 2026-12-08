@@ -229,8 +229,7 @@ Claude Code prints one `assistant` event per content block and repeats the
 response's usage on each, so the harness counts each message id once. It
 prints those events before the response's final output count is known, so
 the harness also passes `--include-partial-messages` and reads the output
-count from the raw `message_delta` events; the transcript holds these
-events too and is several times larger. When
+count from the raw `message_delta` events. When
 a cap is reached, the harness stops the container and records the status
 (`timeout` or `token_cap`) and `cap_fired` (`time`, `input_tokens` or
 `output_tokens`). The check runs after each event, so the totals can pass a
@@ -261,7 +260,12 @@ unfinished. The record keeps the phrase that matched in
 Each Claude Code trial keeps, besides the files listed in
 [Read results](#read-results):
 
-- `events.jsonl`: the full stream-json transcript;
+- `events.jsonl`: the stream-json transcript. Every event is kept except
+  the raw content deltas (`content_block_*`), which split text and tool
+  input into pieces a few characters long, small enough to hide the token
+  from redaction. The complete `assistant` events carry the same content;
+  only a response cut off by a cap or timeout loses its unfinished part.
+  `transcript_deltas_left_out` in `run.json` counts the deltas left out;
 - `stderr.log`: Claude Code's error output;
 - `init.json`: the first init event;
 - `proxy/proxy.jsonl`: every proxy decision; `proxy/stdout.log` holds the
@@ -420,7 +424,8 @@ file lacks.
   harness's Git settings; it is on its own network.
 - The token arrives in the `claude` process, an API key set in the image
   does not, and the token is missing from every file outside the workspace
-  even though the fake prints it in a tool result and on stderr.
+  even though the fake prints it in a tool result, on stderr, and split
+  across text deltas.
 - From inside the trial, `https://docs.python.org/` works, while
   `https://github.com/` fails with and without the proxy, a
   `Host: raw.githubusercontent.com` request to an allowed host is refused,

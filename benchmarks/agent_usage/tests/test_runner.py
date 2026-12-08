@@ -212,6 +212,12 @@ if model == "claude-smoke-network":
     pathlib.Path("/workspace/network.json").write_text(json.dumps(probes))
 emit(usage(1, 7))
 emit({"type": "user", "message": {"content": [{"type": "tool_result", "content": "TOKEN=" + token}]}})
+# The model could also write the token, which partial messages split into
+# small text deltas.
+emit({"type": "stream_event", "event": {"type": "message_start", "message": {"id": "msg_9", "usage": {}}}})
+for index in range(0, len(token), 9):
+    delta = {"type": "text_delta", "text": token[index : index + 9]}
+    emit({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": delta}})
 print("diagnostic " + token, file=sys.stderr, flush=True)
 if model == "claude-smoke":
     pathlib.Path("/workspace/leak.txt").write_text(token)
@@ -567,6 +573,9 @@ class ClaudeDockerTests(unittest.TestCase):
         self.assertTrue((directory / "init.json").is_file())
         self.assertIn(claude_code.REDACTED, (directory / "events.jsonl").read_text())
         self.assertIn(claude_code.REDACTED, (directory / "stderr.log").read_text())
+        self.assertGreater(manifest["transcript_deltas_left_out"], 0)
+        # Nor does any piece of the token the fake split across text deltas.
+        self.assertNotIn(self.token[18:27], (directory / "events.jsonl").read_text())
         self.assert_token_absent(directory)
         # The fake wrote the token into the workspace; the record says so.
         self.assertTrue(manifest["token_in_workspace"])
