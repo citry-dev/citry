@@ -3672,7 +3672,7 @@ runs no environment rule.
    **Create**.
 
 The workflow runs `vsce publish --oidc`, which `@vscode/vsce` has had since
-4.0.0; the lockfile pins 4.1.0. The Marketplace credential it receives lasts 15
+4.0.0; the lockfile pins 4.1.1. The Marketplace credential it receives lasts 15
 minutes, and each GitHub sign-in token can be exchanged only once. `--oidc`
 never falls back to an access token, so a missing or mistyped policy fails the
 publish step. See the

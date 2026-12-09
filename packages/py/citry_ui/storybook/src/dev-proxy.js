@@ -108,7 +108,6 @@ server.listen(adapter.port, "127.0.0.1", () => {
       adapter.config,
       "--port",
       String(adapter.internalPort),
-      "--no-open",
     ],
     { stdio: "inherit" },
   );

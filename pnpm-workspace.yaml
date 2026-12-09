@@ -24,10 +24,8 @@ auditConfig:
   ignoreGhsas:
     # minimatch before 11.0.1 can take a very long time to prepare a
     # crafted glob pattern, but only when the caller passes
-    # `optimizationLevel` 2 or higher. vscode-languageclient and vsce never
-    # do. vscode-languageclient 10 and 11 depend on minimatch 10 and call
-    # `Minimatch.makeRe()`, which minimatch 11 removed, so an override to 11
-    # would break them. Remove this once vscode-languageclient depends on
-    # minimatch 11.0.1 or newer, or minimatch publishes a fixed 10.x
-    # release (issue #552).
+    # `optimizationLevel` 2 or higher. Only @vscode/vsce, a packaging tool
+    # that never ships, still depends on minimatch 10, and it never passes
+    # that option. Remove this once @vscode/vsce depends on minimatch 11.0.1
+    # or newer, or minimatch publishes a fixed 10.x release (issue #552).
     - GHSA-g3hv-75wg-m249

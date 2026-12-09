@@ -2,6 +2,7 @@
 
 # ruff: noqa: RUF001
 
+import importlib.metadata
 import importlib.util
 import logging
 from datetime import date, datetime, time, timezone
@@ -232,7 +233,9 @@ def test_time_is_wall_clock_only_and_datetime_converts_an_instant_with_pinned_tz
     instant = datetime(2026, 1, 15, 12, 0, tzinfo=timezone.utc)
     assert formatter.datetime(instant, format="event") == "Jan 15, 2026, 1:00:00\u202fPM"
     assert "Central European Standard Time" in formatter.datetime(instant, format="event-zone")
-    assert context.tzdb_revision.startswith("tzdata:2026.3:sha256:")
+    # The revision records the tzdata release installed with Citry, so read it
+    # from the package instead of repeating a version that moves with every lock refresh.
+    assert context.tzdb_revision.startswith(f"tzdata:{importlib.metadata.version('tzdata')}:sha256:")
 
 
 def test_temporal_formatters_reject_implicit_or_ambiguous_time_zone_inputs() -> None:
