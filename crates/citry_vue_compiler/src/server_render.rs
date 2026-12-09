@@ -6142,6 +6142,26 @@ mod tests {
     }
 
     #[test]
+    fn a_cell_written_in_a_row_group_is_written_inside_the_tr_the_browser_adds() {
+        // The browser adds a `tr` around a cell written directly in a
+        // `thead`, `tbody` or `tfoot`; the render adds it too, so the server
+        // writes the cell instead of leaving the whole section for Vue to
+        // build in the browser.
+        for (template, expected) in [
+            (
+                "<main><table><thead><th>h</th></thead></table></main>",
+                "<main><table><thead><tr><th>h</th></tr></thead></table></main>",
+            ),
+            (
+                "<main><table><tbody><td>a</td></tbody></table></main>",
+                "<main><table><tbody><tr><td>a</td></tr></tbody></table></main>",
+            ),
+        ] {
+            assert_eq!(html(&root(template, json!({}))), expected);
+        }
+    }
+
+    #[test]
     fn a_v_pre_elements_colon_attribute_is_written_as_text() {
         // Vue sets a `:x` kept as written under `v-pre` with
         // `setAttribute`, and hydration keeps the server's text for it, so

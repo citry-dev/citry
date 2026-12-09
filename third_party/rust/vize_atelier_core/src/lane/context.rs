@@ -1,8 +1,9 @@
 //! TransformContext implementation.
-
-use vize_croquis::reactivity::ReactiveKind;
-use vize_croquis::{BindingType, Croquis, ScopeBinding, ScopeKind, VForScopeData, VSlotScopeData};
-use vize_s0::{Allocator, Box, CompactString, String, interner::Interner};
+#[cfg(all(test, feature = "legacy"))]
+mod dialect_tests;
+mod for_bindings;
+use vize_croquis::{BindingType, ScopeBinding, ScopeKind, VForScopeData, VSlotScopeData};
+use vize_l0::{Allocator, Box, CompactString, String, Vec, interner::Interner};
 
 use crate::errors::{CompilerError, ErrorCode};
 use crate::options::TransformOptions;
@@ -11,7 +12,7 @@ use crate::{
     SourceLocation, TemplateChildNode,
 };
 
-use super::TransformContext;
+use super::{ReactiveSource, TransformContext};
 
 impl<'a> TransformContext<'a> {
     /// Create a new transform context
@@ -26,36 +27,32 @@ impl<'a> TransformContext<'a> {
         options: TransformOptions,
         template_syntax_quirks: bool,
     ) -> Self {
-        let ssr = options.ssr;
         Self {
             allocator,
             source,
             interner: Interner::new(allocator),
+            in_ssr: options.ssr,
             options,
             custom_elements: Default::default(),
-            root: None,
-            parent: None,
-            grandparent: None,
-            current_node: None,
             child_index: 0,
             helpers: crate::runtime_helpers::RuntimeHelpers::default(),
             components: std::vec::Vec::new(),
             directives: std::vec::Vec::new(),
             #[cfg(feature = "legacy")]
             filters: std::vec::Vec::new(),
-            hoists: vize_s0::Vec::new_in(&allocator),
-            cached: vize_s0::Vec::new_in(&allocator),
+            hoists: vize_l0::Vec::new_in(&allocator),
+            cached: vize_l0::Vec::new_in(&allocator),
             temps: 0,
             scope_chain: vize_croquis::ScopeChain::new(),
             scoped_slots: 0,
             in_v_once: false,
-            in_ssr: ssr,
             errors: std::vec::Vec::new(),
             template_syntax_quirks,
             jsx_compat: super::JsxTransformCompat::default(),
-            node_removed: false,
-            analysis: None,
+            node_removed_from: None,
+            script_tables: None,
             hoisted_scope_id: None,
+            frozen_elements: &[],
         }
     }
 
@@ -68,68 +65,6 @@ impl<'a> TransformContext<'a> {
         vue_parser_quirks: bool,
     ) -> Self {
         Self::new_with_template_syntax_quirks(allocator, source, options, vue_parser_quirks)
-    }
-
-    /// Create a new transform context with semantic analysis data
-    pub fn with_analysis(
-        allocator: &'a Allocator,
-        source: &'a str,
-        options: TransformOptions,
-        analysis: &'a Croquis,
-    ) -> Self {
-        Self::with_analysis_and_template_syntax_quirks(allocator, source, options, analysis, false)
-    }
-
-    /// Create a new transform context with semantic analysis data and template syntax quirks.
-    pub fn with_analysis_and_template_syntax_quirks(
-        allocator: &'a Allocator,
-        source: &'a str,
-        options: TransformOptions,
-        analysis: &'a Croquis,
-        template_syntax_quirks: bool,
-    ) -> Self {
-        let mut ctx = Self::new_with_template_syntax_quirks(
-            allocator,
-            source,
-            options,
-            template_syntax_quirks,
-        );
-        ctx.analysis = Some(analysis);
-        ctx
-    }
-
-    /// Create a new transform context with semantic analysis data and Vue parser quirks.
-    #[deprecated(note = "use with_analysis_and_template_syntax_quirks instead")]
-    pub fn with_analysis_and_vue_parser_quirks(
-        allocator: &'a Allocator,
-        source: &'a str,
-        options: TransformOptions,
-        analysis: &'a Croquis,
-        vue_parser_quirks: bool,
-    ) -> Self {
-        Self::with_analysis_and_template_syntax_quirks(
-            allocator,
-            source,
-            options,
-            analysis,
-            vue_parser_quirks,
-        )
-    }
-
-    /// Set the analysis summary
-    pub fn set_analysis(&mut self, analysis: &'a Croquis) {
-        self.analysis = Some(analysis);
-    }
-
-    /// Get the analysis summary if available
-    #[inline]
-    pub fn analysis(&self) -> Option<&Croquis> {
-        self.analysis
-    }
-
-    #[inline]
-    pub fn has_analysis(&self) -> bool {
-        self.analysis.is_some()
     }
 
     /// Whether template syntax quirk compatibility is enabled.
@@ -145,18 +80,13 @@ impl<'a> TransformContext<'a> {
         self.template_syntax_quirks()
     }
 
-    /// Check if a variable is defined (from analysis or binding metadata)
+    /// Check if a variable is defined (from scope chain or binding metadata)
     ///
     /// This checks both the scope chain (template-local) and script bindings.
     pub fn is_variable_defined(&self, name: &str) -> bool {
         // First check scope chain (v-for, v-slot variables)
         if self.scope_chain.is_defined(name) {
             return true;
-        }
-
-        // Check analysis summary if available
-        if let Some(analysis) = &self.analysis {
-            return analysis.is_defined(name);
         }
 
         // Fall back to binding metadata from options
@@ -172,11 +102,6 @@ impl<'a> TransformContext<'a> {
         // First check scope chain
         if let Some((_, binding)) = self.scope_chain.lookup(name) {
             return Some(binding.binding_type);
-        }
-
-        // Check analysis summary
-        if let Some(analysis) = &self.analysis {
-            return analysis.get_binding_type(name);
         }
 
         // Fall back to binding metadata
@@ -213,9 +138,7 @@ impl<'a> TransformContext<'a> {
 
     /// Check if a binding is a ref that needs .value in script
     pub fn is_ref(&self, name: &str) -> bool {
-        if let Some(analysis) = &self.analysis {
-            analysis.bindings.is_ref(name)
-        } else if let Some(binding_type) = self.get_binding_type(name) {
+        if let Some(binding_type) = self.get_binding_type(name) {
             matches!(
                 binding_type,
                 BindingType::SetupRef | BindingType::SetupMaybeRef
@@ -227,35 +150,21 @@ impl<'a> TransformContext<'a> {
 
     /// Check if a binding is from props
     pub fn is_prop(&self, name: &str) -> bool {
-        if let Some(analysis) = &self.analysis {
-            analysis.bindings.is_prop(name)
-        } else {
-            matches!(
-                self.get_binding_type(name),
-                Some(BindingType::Props | BindingType::PropsAliased)
-            )
-        }
+        matches!(
+            self.get_binding_type(name),
+            Some(BindingType::Props | BindingType::PropsAliased)
+        )
     }
 
-    /// Get the ReactiveKind for a name (from Croquis ReactivityTracker)
-    pub fn get_reactive_kind(&self, name: &str) -> Option<ReactiveKind> {
-        self.analysis?.reactivity.lookup(name).map(|s| s.kind)
+    /// The reactivity API whose result initializes the setup binding `name`.
+    pub fn reactive_source(&self, name: &str) -> Option<ReactiveSource> {
+        self.script_tables?.reactive_source(name)
     }
 
-    /// Check if a binding is read-only (Computed, Readonly, ShallowReadonly)
-    pub fn is_readonly_binding(&self, name: &str) -> bool {
-        self.get_reactive_kind(name).is_some_and(|k| {
-            matches!(
-                k,
-                ReactiveKind::Computed | ReactiveKind::Readonly | ReactiveKind::ShallowReadonly
-            )
-        })
-    }
-
-    /// Check if a component is registered (from analysis or binding metadata)
+    /// Check if a component is registered (from the script tables or binding metadata)
     pub fn is_component_registered(&self, name: &str) -> bool {
-        if let Some(analysis) = &self.analysis
-            && analysis.is_component_registered(name)
+        if let Some(tables) = self.script_tables
+            && tables.registers_component(name)
         {
             return true;
         }
@@ -270,6 +179,7 @@ impl<'a> TransformContext<'a> {
     }
 
     /// Add a helper
+    #[inline]
     pub fn helper(&mut self, helper: RuntimeHelper) {
         self.helpers.add(helper);
     }
@@ -280,6 +190,7 @@ impl<'a> TransformContext<'a> {
     }
 
     /// Check if helper exists
+    #[inline]
     pub fn has_helper(&self, helper: RuntimeHelper) -> bool {
         self.helpers.contains(helper)
     }
@@ -324,23 +235,17 @@ impl<'a> TransformContext<'a> {
             .supports_filters
     }
 
-    /// Whether the resolved dialect is the Vue 2 / 2.7 template line, which
-    /// carried the removed v-on event-modifier sugar (`@click.native`, numeric
-    /// keycodes such as `@keyup.13`). Resolved from
-    /// [`vize_armature::legacy::LegacyVueVersion::from_dialect`] for the dialect
-    /// on [`TransformOptions::dialect`](crate::options::TransformOptions::dialect).
+    /// Whether the shared capability table enables Vue 2 / 2.7 event sugar
+    /// (`@click.native` and numeric keycodes such as `@keyup.13`).
     ///
-    /// Always `false` for the default Vue 3 dialect (and every other legacy
-    /// line), so the Vue 2 event-modifier desugaring is never entered there and
-    /// the directive's modifiers stay byte-identical to today's output.
-    /// Legacy-only.
+    /// Read the current [`TransformOptions::dialect`](crate::options::TransformOptions::dialect)
+    /// so option changes remain authoritative. Vue 3 and other legacy lines
+    /// leave event modifiers unchanged.
     #[cfg(feature = "legacy")]
     #[inline]
     pub(crate) fn supports_v2_event_sugar(&self) -> bool {
-        matches!(
-            vize_armature::legacy::LegacyVueVersion::from_dialect(self.options.dialect),
-            Some(vize_armature::legacy::LegacyVueVersion::V2)
-        )
+        vize_armature::legacy::LegacyDialectCapabilities::for_dialect(self.options.dialect)
+            .v2_event_sugar
     }
 
     /// Add an identifier to current scope
@@ -367,20 +272,69 @@ impl<'a> TransformContext<'a> {
         index_alias: Option<&str>,
         source: &str,
     ) {
+        self.enter_v_for_scope_with_names(value_alias, key_alias, index_alias, source, [None; 3]);
+    }
+
+    pub(crate) fn enter_v_for_scope_with_names(
+        &mut self,
+        value_alias: Option<&str>,
+        key_alias: Option<&str>,
+        index_alias: Option<&str>,
+        source: &str,
+        names: [Option<&[&str]>; 3],
+    ) {
+        let [value_names, key_names, index_names] = names;
+        // Scope names are the bound names, without TypeScript annotations.
+        let untyped = crate::steps::untyped_for_alias;
+        let (value_alias, key_alias, index_alias) = (
+            value_alias.map(untyped),
+            key_alias.map(untyped),
+            index_alias.map(untyped),
+        );
         self.scope_chain.enter_v_for_scope(
             VForScopeData {
                 value_alias: CompactString::new(value_alias.unwrap_or("")),
-                value_bindings: value_alias
-                    .map(|alias| vize_s0::smallvec![CompactString::new(alias)])
-                    .unwrap_or_default(),
-                key_alias: key_alias.map(CompactString::new),
-                index_alias: index_alias.map(CompactString::new),
+                value_bindings: match value_names {
+                    Some(names) => names.iter().map(|name| CompactString::new(name)).collect(),
+                    None => value_alias
+                        .map(for_bindings::value_bindings)
+                        .unwrap_or_default(),
+                },
+                key_alias: match key_names {
+                    Some(names) => names.first().map(|name| CompactString::new(name)),
+                    None => key_alias.map(CompactString::new),
+                },
+                index_alias: match index_names {
+                    Some(names) => names.first().map(|name| CompactString::new(name)),
+                    None => index_alias.map(CompactString::new),
+                },
                 source: CompactString::new(source),
                 key_expression: None,
             },
             0,
             0,
         );
+        if key_alias.is_some_and(for_bindings::is_pattern)
+            || index_alias.is_some_and(for_bindings::is_pattern)
+        {
+            self.bind_key_and_index_patterns(key_alias, index_alias);
+        }
+    }
+
+    /// A destructured key or index alias binds every name of its pattern, so
+    /// `v-model` rejects each one as a scope variable. The scope slot keeps
+    /// one name per alias; the pattern is parsed only here.
+    #[cold]
+    #[inline(never)]
+    fn bind_key_and_index_patterns(&mut self, key_alias: Option<&str>, index_alias: Option<&str>) {
+        for alias in [key_alias, index_alias].into_iter().flatten() {
+            if for_bindings::is_pattern(alias) {
+                for name in for_bindings::value_bindings(alias) {
+                    self.scope_chain
+                        .add_binding(name, ScopeBinding::new(BindingType::SetupConst, 0));
+                }
+            }
+        }
     }
 
     /// Enter a v-slot scope with the given slot params
@@ -409,9 +363,20 @@ impl<'a> TransformContext<'a> {
         );
     }
 
-    /// Check if identifier is in scope
+    /// Whether a lexical template binding is visible here. Seeded host globals
+    /// use the compiler's Vue allow-list rather than becoming template locals.
     pub fn is_in_scope(&self, id: &str) -> bool {
-        self.scope_chain.is_defined(id)
+        self.scope_chain.lookup(id).is_some_and(|(_, binding)| {
+            !matches!(
+                binding.binding_type,
+                BindingType::JsGlobalUniversal
+                    | BindingType::JsGlobalBrowser
+                    | BindingType::JsGlobalNode
+                    | BindingType::JsGlobalDeno
+                    | BindingType::JsGlobalBun
+                    | BindingType::VueGlobal
+            )
+        })
     }
 
     /// Hoist an expression
@@ -446,62 +411,29 @@ impl<'a> TransformContext<'a> {
             .push(CompilerError::with_message(code, message, loc));
     }
 
-    /// Replace current node with a new node
-    pub fn replace_node(&mut self, new_node: TemplateChildNode<'a>) {
-        if let Some(current) = self.current_node {
-            // SAFETY: `current_node` is created from the active child slot that
-            // traversal is visiting. Replacing through that pointer avoids
-            // borrowing the parent children vector a second time while the
-            // current slot is already mutably borrowed.
-            unsafe {
-                *current = new_node;
-            }
-        }
+    /// Take the node out of `slot`, leaving an empty comment in its place
+    /// until the caller stores the node that replaces it.
+    pub fn take_node(&self, slot: &mut TemplateChildNode<'a>) -> TemplateChildNode<'a> {
+        let placeholder = TemplateChildNode::Comment(Box::new_in(
+            CommentNode::new("", SourceLocation::STUB),
+            &self.allocator,
+        ));
+        std::mem::replace(slot, placeholder)
     }
 
-    /// Take the current node, replacing it with a placeholder
-    pub fn take_current_node(&mut self) -> Option<TemplateChildNode<'a>> {
-        if let Some(current) = self.current_node {
-            let placeholder = TemplateChildNode::Comment(Box::new_in(
-                CommentNode::new("", SourceLocation::STUB),
-                &self.allocator,
-            ));
-            // SAFETY: see `replace_node`. The pointer is derived from the
-            // active traversal slot, so this replacement does not create an
-            // independent mutable borrow of the parent children vector.
-            return Some(unsafe { std::mem::replace(&mut *current, placeholder) });
-        }
-        None
-    }
-
-    /// Remove current node
+    /// Remove the node traversal is visiting once its transform returns.
     pub fn remove_node(&mut self) {
-        self.current_node = None;
-        self.node_removed = true;
-    }
-
-    /// Remove a specific node
-    pub fn remove_node_at(&mut self, index: usize) {
-        if let Some(parent) = &self.parent {
-            let children = parent.children_mut();
-            if index < children.len() {
-                children.remove(index);
-                if index < self.child_index {
-                    self.child_index -= 1;
-                }
-                self.node_removed = true;
-            }
-        }
+        self.node_removed_from = Some(self.child_index);
     }
 
     /// Check if node was removed
     pub fn was_node_removed(&self) -> bool {
-        self.node_removed
+        self.node_removed_from.is_some()
     }
 
     /// Reset node removed flag
     pub fn reset_node_removed(&mut self) {
-        self.node_removed = false;
+        self.node_removed_from = None;
     }
 }
 
@@ -520,7 +452,13 @@ pub(super) fn clone_expression<'a>(
                 loc: s.loc.clone(),
                 js_ast: s.js_ast,
                 hoisted: None,
-                identifiers: None,
+                identifiers: s.identifiers.as_ref().map(|names| {
+                    let mut retained = Vec::new_in(&allocator);
+                    for name in names {
+                        retained.push(*name);
+                    }
+                    retained
+                }),
                 is_handler_key: s.is_handler_key,
                 is_ref_transformed: s.is_ref_transformed,
             },

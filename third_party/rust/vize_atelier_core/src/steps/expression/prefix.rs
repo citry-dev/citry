@@ -5,9 +5,9 @@
 
 use oxc_parser::Parser;
 use oxc_span::SourceType;
-use vize_s0::{FxHashSet, String};
+use vize_l0::{FxHashSet, String};
 
-use vize_croquis::builtins::is_global_allowed;
+use super::is_template_global;
 
 use crate::lane::TransformContext;
 
@@ -21,7 +21,7 @@ pub(crate) fn get_identifier_prefix(
     ctx: &TransformContext<'_>,
 ) -> Option<&'static str> {
     // Don't prefix globals
-    if is_global_allowed(name) {
+    if is_template_global(name) {
         return None;
     }
 
@@ -65,10 +65,14 @@ pub(crate) fn get_identifier_prefix(
 
 /// Check if a simple identifier is a ref binding in inline mode
 pub(crate) fn is_ref_binding_simple(name: &str, ctx: &TransformContext<'_>) -> bool {
+    if ctx.is_in_scope(name) {
+        return false;
+    }
+
     if ctx.options.inline {
-        // Croquis first: use ReactiveKind for precise determination
-        if let Some(kind) = ctx.get_reactive_kind(name) {
-            return kind.needs_value_access();
+        // The reactivity API behind the binding decides first.
+        if let Some(source) = ctx.reactive_source(name) {
+            return source.reads_value();
         }
         // Fallback: binding_metadata
         if let Some(bindings) = &ctx.options.binding_metadata
@@ -151,7 +155,7 @@ fn collect_identifiers_for_prefix(
         Expression::Identifier(id) => {
             let name = id.name.as_str();
             // Skip JS globals and local variables
-            if !is_global_allowed(name) && !local_vars.contains(name) {
+            if !is_template_global(name) && !local_vars.contains(name) {
                 // Adjust position: subtract 1 for the opening parenthesis we added
                 let start = id.span.start as usize - 1;
                 let end = id.span.end as usize - 1;

@@ -1,5 +1,5 @@
 //! Character references in static template text and static attribute
-//! values, on both compiler lanes.
+//! values, on both of vize's code paths.
 //!
 //! The browser and Vue decode each reference in static text or a static
 //! attribute value once, so a written `&amp;#40;` shows `&#40;`. In an
@@ -7,16 +7,17 @@
 //! without `;`) that a letter or digit follows stays as written, as the
 //! browser reads it: `title="a&notin"` keeps `a&notin`, where text shows
 //! `a¬in`. Vue's compiler writes `a¬in` in the attribute too; Citry follows
-//! the browser. Each case runs on the S2 emitter in `vize_s1_to_s2` alone and
-//! on the patched `vize_atelier_core` code generator alone, with the options
-//! Citry uses, and checks that the render code contains the expected
-//! fragment.
+//! the browser. Each case runs on vize's newer code path (the `vize_l4`
+//! emitter) alone and on the patched `vize_atelier_core` code generator
+//! alone, with the options Citry uses, and checks that the render code
+//! contains the expected fragment.
 
 #![allow(clippy::disallowed_macros)]
 
 use vize_atelier_core::ErrorCode;
 use vize_atelier_dom::{Allocator, DomCompilerOptions, compile_template_legacy_with_options};
-use vize_s1_to_s2::{DomEmitOptions, LegacyCaps, emit_dom_source_with_options};
+use vize_l1_to_l2::LegacyCaps;
+use vize_l4::targets::dom::artifact::{DomEmitOptions, emit_dom_source_with_options};
 
 /// (template, a part of the render code for it)
 const CASES: &[(&str, &str)] = &[
@@ -48,8 +49,8 @@ const CASES: &[(&str, &str)] = &[
     ),
 ];
 
-/// The S2 lane alone, with comments kept when `comments` is set.
-fn emit_s2_with(source: &str, comments: bool) -> Result<String, String> {
+/// The newer code path alone, with comments kept when `comments` is set.
+fn emit_newer_with(source: &str, comments: bool) -> Result<String, String> {
     let allocator = Allocator::new();
     let options = DomEmitOptions {
         prefix_identifiers: true,
@@ -62,12 +63,12 @@ fn emit_s2_with(source: &str, comments: bool) -> Result<String, String> {
         .map_err(|error| format!("{error:?}"))
 }
 
-/// The S2 lane alone, as Citry compiles.
-fn emit_s2(source: &str) -> Result<String, String> {
-    emit_s2_with(source, false)
+/// The newer code path alone, as Citry compiles.
+fn emit_newer(source: &str) -> Result<String, String> {
+    emit_newer_with(source, false)
 }
 
-/// The `vize_atelier_core` lane alone, with S2 turned off: the render code
+/// The `vize_atelier_core` code path alone, with the newer one turned off: the render code
 /// and the codes of the errors it reports.
 fn emit_shipped_with(source: &str, comments: bool) -> (String, Vec<ErrorCode>) {
     let allocator = Allocator::new();
@@ -83,19 +84,20 @@ fn emit_shipped_with(source: &str, comments: bool) -> (String, Vec<ErrorCode>) {
     (format!("{}\n{}", result.preamble, result.code), codes)
 }
 
-/// The `vize_atelier_core` lane alone, as Citry compiles.
+/// The `vize_atelier_core` code path alone, as Citry compiles.
 fn emit_shipped(source: &str) -> (String, Vec<ErrorCode>) {
     emit_shipped_with(source, false)
 }
 
 #[test]
-fn static_references_decode_once_on_both_lanes() {
+fn static_references_decode_once_on_both_code_paths() {
     for (source, expected) in CASES {
-        // Each case must compile on S2 rather than fall back.
-        let s2 = emit_s2(source).unwrap_or_else(|error| panic!("S2 refused {source:?}: {error}"));
+        // Each case must compile on the newer code path rather than fall back.
+        let newer = emit_newer(source)
+            .unwrap_or_else(|error| panic!("vize_l4 refused {source:?}: {error}"));
         assert!(
-            s2.contains(expected),
-            "{source}\nexpected\n{expected}\nin S2\n{s2}"
+            newer.contains(expected),
+            "{source}\nexpected\n{expected}\nin vize_l4\n{newer}"
         );
         let (shipped, errors) = emit_shipped(source);
         assert!(errors.is_empty(), "{source}: {errors:?}");
@@ -110,13 +112,13 @@ fn static_references_decode_once_on_both_lanes() {
 fn a_dynamic_slot_name_that_is_not_javascript_is_an_invalid_expression() {
     // A dynamic argument is part of the attribute name, so `&amp;` stays as
     // written and the name is not JavaScript. Vue reports an invalid
-    // expression. S2 refuses, so `vize_atelier_core` compiles the template
-    // and reports it too, rather than S2 writing an empty slot name.
+    // expression. `vize_l4` refuses, so `vize_atelier_core` compiles the template
+    // and reports it too, rather than `vize_l4` writing an empty slot name.
     for source in [
         r#"<C><template #[x&amp;y]>t</template></C>"#,
         r#"<C v-slot:[n&amp;m]="p">t</C>"#,
     ] {
-        assert!(emit_s2(source).is_err(), "S2 wrote {source:?}");
+        assert!(emit_newer(source).is_err(), "vize_l4 wrote {source:?}");
         let (_, errors) = emit_shipped(source);
         assert!(
             errors.contains(&ErrorCode::InvalidExpression),
@@ -126,13 +128,14 @@ fn a_dynamic_slot_name_that_is_not_javascript_is_an_invalid_expression() {
 }
 
 #[test]
-fn a_kept_comment_keeps_its_references_on_both_lanes() {
-    // Citry drops comments, but a lane that keeps them must write the text as
+fn a_kept_comment_keeps_its_references_on_both_code_paths() {
+    // Citry drops comments, but a code path that keeps them must write the text as
     // written, as Vue does.
     let source = r#"<p><!--a&#40;b-->t</p>"#;
     let expected = r#"_createCommentVNode("a&#40;b")"#;
-    let s2 = emit_s2_with(source, true).unwrap_or_else(|error| panic!("S2 refused: {error}"));
-    assert!(s2.contains(expected), "S2\n{s2}");
+    let newer =
+        emit_newer_with(source, true).unwrap_or_else(|error| panic!("vize_l4 refused: {error}"));
+    assert!(newer.contains(expected), "vize_l4\n{newer}");
     let (shipped, errors) = emit_shipped_with(source, true);
     assert!(errors.is_empty(), "{errors:?}");
     assert!(shipped.contains(expected), "vize_atelier_core\n{shipped}");

@@ -2,13 +2,77 @@
 //!
 //! Transforms elements with v-for directive into ForNode.
 
-use vize_s0::{Allocator, Box};
+use vize_l0::{Allocator, Box};
+
+mod alias_rewrite;
+mod bindings;
+
+pub(crate) use alias_rewrite::{erase_for_alias, process_for_alias};
+pub(crate) use bindings::alias_needs_expression_rewrite;
 
 use crate::lane::TransformContext;
 use crate::{
-    ElementNode, ExpressionNode, ForParseResult, PropNode, RuntimeHelper, SimpleExpressionNode,
-    SourceLocation,
+    ElementNode, ElementType, ExpressionNode, ForParseResult, PropNode, RuntimeHelper,
+    SimpleExpressionNode, SourceLocation, TemplateChildNode,
 };
+
+/// A `v-for` alias without its TypeScript annotation (`item: string` is
+/// `item`), the name the loop binds. An alias with a default keeps its text:
+/// a `:` after `=` belongs to the default.
+pub fn untyped_for_alias(alias: &str) -> &str {
+    let mut depth = 0usize;
+    let mut quote = None;
+    for (index, byte) in alias.bytes().enumerate() {
+        match (quote, byte) {
+            (Some(open), _) if byte == open => quote = None,
+            (Some(_), _) => {}
+            (None, b'\'' | b'"' | b'`') => quote = Some(byte),
+            (None, b'(' | b'[' | b'{') => depth += 1,
+            (None, b')' | b']' | b'}') => depth = depth.saturating_sub(1),
+            (None, b'=') if depth == 0 => return alias,
+            (None, b':') if depth == 0 => {
+                let head = alias.get(..index).unwrap_or(alias).trim_end();
+                return head.strip_suffix('?').map_or(head, str::trim_end);
+            }
+            _ => {}
+        }
+    }
+    alias
+}
+
+/// The component a bare `<template v-for>` renders as its loop item.
+///
+/// Like Vue's transformFor, a template carrying only `v-for` and `:key` around
+/// one key-less component renders that component as the item vnode, keyed by
+/// the template; there is no Fragment, so its props cannot be hoisted.
+pub(crate) fn template_item_component<'a, 'b>(
+    template: &'b ElementNode<'a>,
+) -> Option<&'b ElementNode<'a>> {
+    if template.tag_type != ElementType::Template
+        || !template.props.iter().all(|prop| {
+            is_key_bind(prop) || matches!(prop, PropNode::Directive(dir) if dir.name == "for")
+        })
+    {
+        return None;
+    }
+    match template.children.as_slice() {
+        [TemplateChildNode::Element(child)]
+            if child.tag_type == ElementType::Component && !child.props.iter().any(is_key_bind) =>
+        {
+            Some(child)
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn is_key_bind(prop: &PropNode<'_>) -> bool {
+    matches!(
+        prop,
+        PropNode::Directive(dir)
+            if dir.name == "bind"
+                && matches!(&dir.arg, Some(ExpressionNode::Simple(arg)) if arg.content == "key")
+    )
+}
 
 /// Check if an element has a v-for directive
 pub fn has_v_for(el: &ElementNode<'_>) -> bool {
@@ -32,8 +96,8 @@ pub fn get_for_expression<'a>(el: &'a ElementNode<'a>) -> Option<&'a ExpressionN
 /// Remove v-for directive from element props
 pub fn remove_for_directive(el: &mut ElementNode<'_>) {
     let mut i = 0;
-    while i < el.props.len() {
-        if let PropNode::Directive(dir) = &el.props[i]
+    while let Some(prop) = el.props.get(i) {
+        if let PropNode::Directive(dir) = prop
             && dir.name == "for"
         {
             el.props.remove(i);
@@ -70,8 +134,8 @@ pub fn parse_for_expression_with_options<'a>(
     template_syntax_quirks: bool,
 ) -> Option<ForParseResult<'a>> {
     let (alias_end, source_start) = find_for_separator(content)?;
-    let alias_part = &content[..alias_end];
-    let source_part = &content[source_start..];
+    let alias_part = content.get(..alias_end).unwrap_or_default();
+    let source_part = content.get(source_start..).unwrap_or_default();
     let source_str = source_part.trim();
     let alias_str = alias_part.trim();
 
@@ -97,69 +161,39 @@ pub fn parse_for_expression_with_options<'a>(
 
     let aliases = split_for_aliases(alias_str, template_syntax_quirks)?;
 
-    let value = aliases.first().and_then(|alias| {
-        if alias.is_empty() {
-            None
-        } else {
-            Some(ExpressionNode::Simple(Box::new_in(
-                SimpleExpressionNode::new(alias, false, SourceLocation::default()),
-                &allocator,
-            )))
-        }
-    });
+    let value = aliases
+        .first()
+        .and_then(|alias| bindings::alias_node(allocator, alias));
+    let key = aliases
+        .get(1)
+        .and_then(|alias| bindings::alias_node(allocator, alias));
+    let index = aliases
+        .get(2)
+        .and_then(|alias| bindings::alias_node(allocator, alias));
 
-    let key = aliases.get(1).and_then(|alias| {
-        if alias.is_empty() {
-            None
-        } else {
-            Some(ExpressionNode::Simple(Box::new_in(
-                SimpleExpressionNode::new(alias, false, SourceLocation::default()),
-                &allocator,
-            )))
-        }
-    });
-
-    let index = aliases.get(2).and_then(|alias| {
-        if alias.is_empty() {
-            None
-        } else {
-            Some(ExpressionNode::Simple(Box::new_in(
-                SimpleExpressionNode::new(alias, false, SourceLocation::default()),
-                &allocator,
-            )))
-        }
-    });
-
-    Some(ForParseResult {
-        source,
-        value,
-        key,
-        index,
-        finalized: false,
-    })
+    Some(ForParseResult::new(source, value, key, index))
 }
 
 fn find_for_separator(content: &str) -> Option<(usize, usize)> {
     let chars: std::vec::Vec<_> = content.char_indices().collect();
 
-    for keyword_idx in 0..chars.len().saturating_sub(1) {
-        match (chars[keyword_idx].1, chars[keyword_idx + 1].1) {
-            ('i', 'n') | ('o', 'f') => {}
+    for (keyword_idx, pair) in chars.windows(2).enumerate() {
+        match pair {
+            [(_, 'i'), (_, 'n')] | [(_, 'o'), (_, 'f')] => {}
             _ => continue,
         };
 
-        let has_space_before = keyword_idx > 0 && chars[keyword_idx - 1].1.is_whitespace();
+        let is_space_at = |idx: usize| chars.get(idx).is_some_and(|(_, ch)| ch.is_whitespace());
+        let has_space_before = keyword_idx.checked_sub(1).is_some_and(is_space_at);
         let after_keyword_idx = keyword_idx + 2;
-        let has_space_after = chars
-            .get(after_keyword_idx)
-            .is_some_and(|(_, ch)| ch.is_whitespace());
+        let has_space_after = is_space_at(after_keyword_idx);
 
         if !has_space_before || !has_space_after {
             continue;
         }
 
         let mut alias_idx = keyword_idx;
-        while alias_idx > 0 && chars[alias_idx - 1].1.is_whitespace() {
+        while alias_idx.checked_sub(1).is_some_and(is_space_at) {
             alias_idx -= 1;
         }
         let alias_end = chars
@@ -168,7 +202,7 @@ fn find_for_separator(content: &str) -> Option<(usize, usize)> {
             .unwrap_or(content.len());
 
         let mut source_idx = after_keyword_idx;
-        while source_idx < chars.len() && chars[source_idx].1.is_whitespace() {
+        while is_space_at(source_idx) {
             source_idx += 1;
         }
         let source_start = chars.get(source_idx)?.0;
@@ -191,16 +225,16 @@ fn split_for_aliases(alias: &str, template_syntax_quirks: bool) -> Option<Vec<&s
         if trimmed.len() < 2 {
             return None;
         }
-        &trimmed[1..trimmed.len() - 1]
+        trimmed.get(1..trimmed.len() - 1).unwrap_or_default()
     } else if starts_with_paren || ends_with_paren {
         if !template_syntax_quirks {
             return None;
         }
 
         if starts_with_paren {
-            &trimmed[1..]
+            trimmed.get(1..).unwrap_or_default()
         } else {
-            &trimmed[..trimmed.len() - 1]
+            trimmed.get(..trimmed.len() - 1).unwrap_or_default()
         }
     } else {
         trimmed
@@ -246,14 +280,14 @@ fn split_top_level_aliases(input: &str) -> Vec<&str> {
             b'[' => bracket_depth += 1,
             b']' => bracket_depth = bracket_depth.saturating_sub(1),
             b',' if paren_depth == 0 && brace_depth == 0 && bracket_depth == 0 => {
-                aliases.push(input[start..idx].trim());
+                aliases.push(input.get(start..idx).unwrap_or_default().trim());
                 start = idx + 1;
             }
             _ => {}
         }
     }
 
-    aliases.push(input[start..].trim());
+    aliases.push(input.get(start..).unwrap_or_default().trim());
     aliases
 }
 
@@ -269,15 +303,30 @@ pub fn process_v_for(ctx: &mut TransformContext<'_>) {
 mod tests {
     use super::{
         ExpressionNode, ForParseResult, SourceLocation, has_v_for, parse_for_expression,
-        parse_for_expression_with_options,
+        parse_for_expression_with_options, untyped_for_alias,
     };
     use crate::TemplateChildNode;
     use crate::parser::parse;
-    use vize_s0::Allocator;
+    use vize_l0::Allocator;
 
     fn parse_for<'a>(allocator: &'a Allocator, content: &'a str) -> ForParseResult<'a> {
         parse_for_expression(allocator, content, &SourceLocation::STUB)
             .expect("expected valid v-for expression")
+    }
+
+    #[test]
+    fn untyped_for_alias_drops_only_a_top_level_annotation() {
+        for (alias, name) in [
+            ("item: string", "item"),
+            ("index?: number", "index"),
+            ("{ a, b: c }: Row", "{ a, b: c }"),
+            ("[x, y]: [number, number]", "[x, y]"),
+            ("item", "item"),
+            ("{ a: b }", "{ a: b }"),
+            ("item = ok ? a : b", "item = ok ? a : b"),
+        ] {
+            assert_eq!(untyped_for_alias(alias), name, "{alias}");
+        }
     }
 
     #[test]

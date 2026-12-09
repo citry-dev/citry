@@ -6,9 +6,8 @@
 use crate::{RootNode, RuntimeHelper, TemplateChildNode};
 
 use super::context::CodegenContext;
-use super::element::helpers::is_dynamic_component_tag;
-use super::helpers::{escape_js_string, to_valid_asset_identifier};
-use vize_s0::{String, camelize, capitalize};
+use super::helpers::{escape_js_string, js_string_contents, to_valid_asset_identifier};
+use vize_l0::{String, camelize, capitalize, js_string::push_js_string_literal};
 
 /// Check if a root-level text node is ignorable whitespace.
 pub(super) fn is_ignorable_root_text(child: &TemplateChildNode<'_>) -> bool {
@@ -24,14 +23,34 @@ fn imported_directive_binding_name(name: &str) -> String {
     binding
 }
 
-fn is_self_component_reference(component: &str, component_name: &str) -> bool {
+fn is_self_component_reference(
+    component: &str,
+    component_name: &str,
+    experimental_self_component: bool,
+) -> bool {
+    if experimental_self_component && component == "Self" && !component_name.is_empty() {
+        return true;
+    }
+
     if component == component_name {
         return true;
     }
 
-    let camel = camelize(component);
-    let pascal = capitalize(&camel);
-    pascal == component_name
+    let component_pascal = capitalize(&camelize(component));
+    let own_pascal = capitalize(&camelize(component_name));
+    component_pascal == own_pascal
+}
+
+fn component_resolution_name<'a>(
+    component: &'a str,
+    component_name: &'a str,
+    experimental_self_component: bool,
+) -> &'a str {
+    if experimental_self_component && component == "Self" && !component_name.is_empty() {
+        component_name
+    } else {
+        component
+    }
 }
 
 /// Generate preamble from a list of helpers.
@@ -59,9 +78,9 @@ pub(super) fn generate_preamble_from_helpers(
                 preamble.push_str(" as ");
                 preamble.push_str(ctx.helper(*h));
             }
-            preamble.push_str(" } from \"");
-            preamble.push_str(ctx.runtime_module_name.as_str());
-            preamble.push_str("\"\n");
+            preamble.push_str(" } from ");
+            push_js_string_literal(&mut preamble, ctx.runtime_module_name.as_str());
+            preamble.push('\n');
         }
         crate::options::CodegenMode::Function => {
             // Destructuring from global - build string directly without intermediate Vec
@@ -124,11 +143,18 @@ pub(super) fn generate_assets(ctx: &mut CodegenContext, root: &RootNode<'_>) {
             continue;
         }
 
-        // Skip dynamic component (<component :is="...">) -
-        // it uses resolveDynamicComponent
-        if is_dynamic_component_tag(component) {
-            continue;
-        }
+        let current_component_name = ctx.component_name.clone().unwrap_or_default();
+        let experimental_self_component = ctx.experimental_self_component;
+        let resolution_name = component_resolution_name(
+            component,
+            current_component_name.as_str(),
+            experimental_self_component,
+        );
+        let is_self_component = is_self_component_reference(
+            component,
+            current_component_name.as_str(),
+            experimental_self_component,
+        );
 
         ctx.use_helper(RuntimeHelper::ResolveComponent);
         ctx.push("const ");
@@ -136,14 +162,9 @@ pub(super) fn generate_assets(ctx: &mut CodegenContext, root: &RootNode<'_>) {
         ctx.push(" = ");
         ctx.push(ctx.helper(RuntimeHelper::ResolveComponent));
         ctx.push("(\"");
-        ctx.push(component);
+        ctx.push_component_name(resolution_name, root);
         ctx.push("\"");
-        if ctx
-            .options
-            .component_name
-            .as_deref()
-            .is_some_and(|name| is_self_component_reference(component, name))
-        {
+        if is_self_component {
             ctx.push(", true");
         }
         ctx.push(")");
@@ -176,7 +197,7 @@ pub(super) fn generate_assets(ctx: &mut CodegenContext, root: &RootNode<'_>) {
             ctx.use_helper(RuntimeHelper::ResolveDirective);
             ctx.push(ctx.helper(RuntimeHelper::ResolveDirective));
             ctx.push("(\"");
-            ctx.push(directive);
+            ctx.push(&js_string_contents(directive));
             ctx.push("\")");
         }
         ctx.newline();

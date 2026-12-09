@@ -11,7 +11,7 @@ use super::expression::generate_expression;
 use super::helpers::escape_js_string;
 use super::node::generate_node;
 use super::props::generate_props;
-use vize_s0::ToCompactString;
+use vize_l0::{ToCompactString, ensure_sufficient_stack};
 
 /// Generate children array
 pub fn generate_children(ctx: &mut CodegenContext, children: &[TemplateChildNode<'_>]) {
@@ -21,6 +21,19 @@ pub fn generate_children(ctx: &mut CodegenContext, children: &[TemplateChildNode
 /// Generate children, forcing array form with createTextVNode (for withDirectives elements)
 pub fn generate_children_force_array(ctx: &mut CodegenContext, children: &[TemplateChildNode<'_>]) {
     generate_children_inner(ctx, children, true);
+}
+
+/// Generate an already-filtered child list in array form.
+///
+/// Root codegen trims edge whitespace and directive comments before deciding
+/// whether it needs a fragment, so it owns references rather than a contiguous
+/// child slice. Keep that policy in the root while sharing the same text-run
+/// normalization used by every other child array.
+pub(crate) fn generate_child_refs_force_array(
+    ctx: &mut CodegenContext,
+    children: &[&TemplateChildNode<'_>],
+) {
+    generate_effective_children_inner(ctx, children, true, false);
 }
 
 /// Check if a child node is a directive comment that should be stripped.
@@ -40,20 +53,28 @@ fn generate_children_inner(
         .filter(|c| !is_directive_comment(c))
         .collect();
 
+    generate_effective_children_inner(ctx, &effective, force_array, true);
+}
+
+fn generate_effective_children_inner(
+    ctx: &mut CodegenContext,
+    effective: &[&TemplateChildNode<'_>],
+    force_array: bool,
+    merge_static_text_runs: bool,
+) {
     if effective.is_empty() {
         ctx.push("null");
         return;
     }
 
     // Check if single text/interpolation child can be inlined (unless forced to array)
-    if !force_array && effective.len() == 1 {
-        match effective[0] {
+    if !force_array && let [single] = effective {
+        match *single {
             TemplateChildNode::Text(text) => {
                 ctx.push("\"");
                 // Anchor the inlined text literal back to its source position,
                 // just inside the opening quote. No-op without `source_map`.
-                ctx.record_mapping(text.loc.span.start);
-                ctx.push(&escape_js_string(text.content));
+                ctx.push_text(text);
                 ctx.push("\"");
                 return;
             }
@@ -84,8 +105,7 @@ fn generate_children_inner(
                     ctx.push("\"");
                     // Anchor each concatenated text fragment back to its own
                     // source position. No-op without `source_map`.
-                    ctx.record_mapping(text.loc.span.start);
-                    ctx.push(&escape_js_string(text.content));
+                    ctx.push_text(text);
                     ctx.push("\"");
                 }
                 TemplateChildNode::Interpolation(interp) => {
@@ -104,9 +124,9 @@ fn generate_children_inner(
         && !effective.is_empty()
         && effective
             .iter()
-            .all(|child| is_static_cacheable_element(child))
+            .all(|child| is_static_cacheable_element(ctx, child))
     {
-        generate_cached_static_children_array(ctx, &effective);
+        generate_cached_static_children_array(ctx, effective);
         return;
     }
 
@@ -116,24 +136,22 @@ fn generate_children_inner(
     // Group consecutive text/interpolation nodes for merging into single createTextVNode calls
     let mut i = 0;
     let mut first_output = true;
-    while i < effective.len() {
+    while let Some(&node) = effective.get(i) {
         let is_text_like = matches!(
-            effective[i],
+            node,
             TemplateChildNode::Text(_) | TemplateChildNode::Interpolation(_)
         );
 
         if is_text_like {
             // Find the run of consecutive text/interpolation nodes
             let start = i;
-            while i < effective.len()
-                && matches!(
-                    effective[i],
-                    TemplateChildNode::Text(_) | TemplateChildNode::Interpolation(_)
-                )
-            {
+            while matches!(
+                effective.get(i),
+                Some(TemplateChildNode::Text(_) | TemplateChildNode::Interpolation(_))
+            ) {
                 i += 1;
             }
-            let run = &effective[start..i];
+            let run = effective.get(start..i).unwrap_or_default();
 
             if !first_output {
                 ctx.push(",");
@@ -146,14 +164,27 @@ fn generate_children_inner(
                 .iter()
                 .any(|c| matches!(c, TemplateChildNode::Interpolation(_)));
 
+            // Compatibility root fragments historically kept adjacent static
+            // text nodes separate. Only normalize a root run when doing so is
+            // required to make an interpolation a patchable text VNode.
+            if !has_interp && !merge_static_text_runs {
+                for (index, child) in run.iter().enumerate() {
+                    if index > 0 {
+                        ctx.push(",");
+                        ctx.newline();
+                    }
+                    generate_node(ctx, child);
+                }
+                continue;
+            }
+
             let create_text = ctx.helper(RuntimeHelper::CreateText);
             ctx.use_helper(RuntimeHelper::CreateText);
             ctx.push(create_text);
 
             // Single space text: _createTextVNode() with no args (Vue convention)
-            let is_single_space = !has_interp
-                && run.len() == 1
-                && matches!(run[0], TemplateChildNode::Text(t) if t.content == " ");
+            let is_single_space =
+                !has_interp && matches!(run, [TemplateChildNode::Text(t)] if t.content == " ");
             if is_single_space {
                 ctx.push("()");
                 continue;
@@ -173,8 +204,7 @@ fn generate_children_inner(
                             ctx.push("\"");
                             // Anchor each merged text fragment back to its own
                             // source position. No-op without `source_map`.
-                            ctx.record_mapping(text.loc.span.start);
-                            ctx.push(&escape_js_string(text.content));
+                            ctx.push_text(text);
                             ctx.push("\"");
                         }
                         TemplateChildNode::Interpolation(interp) => {
@@ -194,8 +224,7 @@ fn generate_children_inner(
                         ctx.push("\"");
                         // Anchor each text fragment back to its own source
                         // position. No-op without `source_map`.
-                        ctx.record_mapping(text.loc.span.start);
-                        ctx.push(&escape_js_string(text.content));
+                        ctx.push_text(text);
                         ctx.push("\"");
                     }
                 }
@@ -207,17 +236,17 @@ fn generate_children_inner(
             }
             ctx.newline();
             first_output = false;
-            if !force_array && can_cache_static && is_static_cacheable_element(effective[i]) {
-                if let TemplateChildNode::Element(el) = effective[i] {
+            if !force_array && can_cache_static && is_static_cacheable_element(ctx, node) {
+                if let TemplateChildNode::Element(el) = node {
                     generate_cached_static_element(ctx, el);
                 }
-            } else if ctx.in_cached_static && is_static_cacheable_element(effective[i]) {
+            } else if ctx.in_cached_static && is_static_cacheable_element(ctx, node) {
                 // Plain descendant inside an already-cached static subtree.
-                if let TemplateChildNode::Element(el) = effective[i] {
+                if let TemplateChildNode::Element(el) = node {
                     generate_cached_static_vnode(ctx, el, false);
                 }
             } else {
-                generate_node(ctx, effective[i]);
+                generate_node(ctx, node);
             }
             i += 1;
         }
@@ -228,8 +257,9 @@ fn generate_children_inner(
     ctx.push("]");
 }
 
-fn is_static_cacheable_element(child: &TemplateChildNode<'_>) -> bool {
-    matches!(child, TemplateChildNode::Element(_)) && is_static_node(child)
+fn is_static_cacheable_element(ctx: &CodegenContext, child: &TemplateChildNode<'_>) -> bool {
+    matches!(child, TemplateChildNode::Element(el) if !ctx.is_authored_call(el))
+        && is_static_node(child)
 }
 
 fn generate_cached_static_children_array(
@@ -278,10 +308,18 @@ fn generate_cached_static_element(ctx: &mut CodegenContext, el: &ElementNode<'_>
 /// @vue/compiler-core serializes a cached static subtree: a single cache entry
 /// whose children are plain recursive `createElementVNode` calls.
 fn generate_cached_static_vnode(ctx: &mut CodegenContext, el: &ElementNode<'_>, cached: bool) {
+    ensure_sufficient_stack(|| generate_cached_static_vnode_guarded(ctx, el, cached));
+}
+
+fn generate_cached_static_vnode_guarded(
+    ctx: &mut CodegenContext,
+    el: &ElementNode<'_>,
+    cached: bool,
+) {
     ctx.use_helper(RuntimeHelper::CreateElementVNode);
     ctx.push_vnode_helper(RuntimeHelper::CreateElementVNode);
     ctx.push("(\"");
-    ctx.push(el.tag);
+    ctx.push_tag(el);
     ctx.push("\"");
 
     if has_renderable_props(el) {
@@ -326,8 +364,7 @@ pub fn generate_text(ctx: &mut CodegenContext, text: &TextNode) {
         ctx.push("(\"");
         // Anchor the generated string literal back to the text node's source
         // position, just inside the opening quote. No-op without `source_map`.
-        ctx.record_mapping(text.loc.span.start);
-        ctx.push(&escape_js_string(text.content));
+        ctx.push_text(text);
         ctx.push("\")");
     }
 }
@@ -346,8 +383,7 @@ pub fn generate_comment(ctx: &mut CodegenContext, comment: &CommentNode) {
     ctx.push("(\"");
     // Anchor the generated comment string back to the comment node's source
     // position, just inside the opening quote. No-op without `source_map`.
-    ctx.record_mapping(comment.loc.span.start);
-    ctx.push(&escape_js_string(comment.content));
+    ctx.push_linked(&escape_js_string(comment.content), comment.loc.span);
     ctx.push("\")");
 }
 

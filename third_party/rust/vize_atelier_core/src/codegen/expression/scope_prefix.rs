@@ -1,7 +1,7 @@
 //! Generated scope-prefix cleanup for template locals.
 
 use super::super::context::CodegenContext;
-use vize_s0::String;
+use vize_l0::String;
 
 const SLOT_PARAM_SCOPE_PREFIXES: [&str; 6] = [
     "_ctx.",
@@ -27,21 +27,20 @@ pub(crate) fn strip_scope_prefixes_for_slot_params(ctx: &CodegenContext, content
         let mut stripped = false;
         for prefix in SLOT_PARAM_SCOPE_PREFIXES {
             let prefix_bytes = prefix.as_bytes();
-            if i + prefix_bytes.len() > bytes.len()
-                || &bytes[i..i + prefix_bytes.len()] != prefix_bytes
-            {
+            if bytes.get(i..i + prefix_bytes.len()) != Some(prefix_bytes) {
                 continue;
             }
 
             let start = i + prefix_bytes.len();
             let mut end = start;
-            while end < bytes.len()
-                && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_' || bytes[end] == b'$')
+            while bytes
+                .get(end)
+                .is_some_and(|&b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
             {
                 end += 1;
             }
 
-            let ident = &content[start..end];
+            let ident = content.get(start..end).unwrap_or_default();
             if !ident.is_empty() && ctx.is_slot_param(ident) {
                 result.push_str(ident);
                 i = end;
@@ -54,7 +53,9 @@ pub(crate) fn strip_scope_prefixes_for_slot_params(ctx: &CodegenContext, content
             continue;
         }
 
-        let character = content[i..].chars().next().expect("valid UTF-8 boundary");
+        let Some(character) = content.get(i..).and_then(|rest| rest.chars().next()) else {
+            break;
+        };
         result.push(character);
         i += character.len_utf8();
     }
@@ -66,7 +67,7 @@ pub(crate) fn strip_scope_prefixes_for_slot_params(ctx: &CodegenContext, content
 mod tests {
     use super::strip_scope_prefixes_for_slot_params;
     use crate::{codegen::CodegenContext, options::CodegenOptions};
-    use vize_s0::String;
+    use vize_l0::String;
 
     #[test]
     fn preserves_utf8_while_stripping_scope_prefixes() {

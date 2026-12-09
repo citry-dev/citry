@@ -14,13 +14,13 @@
 //! scan that runs to the end of the content would, on the legacy path, run
 //! through the wrapper `)` and be dropped by the splicer's bounds check.
 //!
-//! Under `cfg(any(test, feature = "davinci-differential"))` every AST-driven
+//! Under `cfg(any(test, feature = "legacy-differential"))` every AST-driven
 //! result is dual-run against the legacy wrapped re-parse and compared
 //! exactly (code bytes and helper usage); divergence panics.
 
+#[cfg(any(test, feature = "legacy-differential"))]
+use vize_l0::String;
 use vize_relief::JsExpression;
-#[cfg(any(test, feature = "davinci-differential"))]
-use vize_s0::String;
 
 use crate::lane::TransformContext;
 
@@ -34,25 +34,30 @@ pub(super) fn rewrite_retained(
     js: &JsExpression<'_>,
     ctx: &TransformContext<'_>,
     as_params: bool,
+    guard_maybe_ref_write: bool,
 ) -> RewriteResult {
     debug_assert!(!as_params);
     let _ = as_params;
 
-    let mut collector = IdentifierCollector::new_unwrapped(ctx, js.raw);
+    let mut collector = IdentifierCollector::new_unwrapped(ctx, js.raw, guard_maybe_ref_write);
     oxc_ast_visit::Visit::visit_expression(&mut collector, js.ast);
 
+    let has_identifiers = collector.has_identifiers;
     let used_unref = collector.used_unref;
+    let used_is_ref = collector.used_is_ref;
     // Content-relative spans: wrapper offset 0 (the legacy path subtracts 1).
     let result = splice_insertions(js.raw, collector.rewrites, collector.suffix_rewrites, 0);
 
     let result = RewriteResult {
         code: super::rewrite::rewrite_props_aliases(result, ctx),
         used_unref,
+        used_is_ref,
+        has_identifiers,
         parse_error: None,
     };
 
-    #[cfg(any(test, feature = "davinci-differential"))]
-    assert_rewrite_agrees(js, ctx, &result);
+    #[cfg(any(test, feature = "legacy-differential"))]
+    assert_rewrite_agrees(js, ctx, &result, guard_maybe_ref_write);
 
     result
 }
@@ -65,11 +70,16 @@ pub(super) fn rewrite_retained(
 /// one side — panic, never average. The legacy side runs in its own
 /// uncounted arena: lane-only work must not disturb the production
 /// re-parse floor.
-#[cfg(any(test, feature = "davinci-differential"))]
+#[cfg(any(test, feature = "legacy-differential"))]
+#[expect(
+    clippy::panic,
+    reason = "differential oracle: a divergence must abort the run"
+)]
 fn assert_rewrite_agrees(
     js: &JsExpression<'_>,
     ctx: &TransformContext<'_>,
     retained: &RewriteResult,
+    guard_maybe_ref_write: bool,
 ) {
     use oxc_parser::Parser;
     use oxc_span::SourceType;
@@ -96,9 +106,11 @@ fn assert_rewrite_agrees(
     // The retired string rewriter, verbatim: stable descending sort, then
     // end-to-start `insert_str` with the grow-aware bounds check and the
     // wrapper `-1` span adjustment.
-    let mut collector = IdentifierCollector::new(ctx, &wrapped);
+    let mut collector = IdentifierCollector::new(ctx, &wrapped, guard_maybe_ref_write);
     oxc_ast_visit::Visit::visit_expression(&mut collector, &legacy);
     let legacy_used_unref = collector.used_unref;
+    let legacy_used_is_ref = collector.used_is_ref;
+    let legacy_has_identifiers = collector.has_identifiers;
     let mut all_rewrites: Vec<(usize, String, String)> = collector
         .rewrites
         .into_iter()
@@ -123,8 +135,18 @@ fn assert_rewrite_agrees(
     let legacy_code = super::rewrite::rewrite_props_aliases(legacy_code, ctx);
 
     assert_eq!(
-        (retained.code.as_str(), retained.used_unref),
-        (legacy_code.as_str(), legacy_used_unref),
+        (
+            retained.code.as_str(),
+            retained.used_unref,
+            retained.used_is_ref,
+            retained.has_identifiers
+        ),
+        (
+            legacy_code.as_str(),
+            legacy_used_unref,
+            legacy_used_is_ref,
+            legacy_has_identifiers
+        ),
         "davinci-differential (P1-9): the AST-driven splice diverged from the legacy string rewrite for expression {:?}",
         js.raw
     );

@@ -5,12 +5,12 @@ use crate::{DirectiveNode, ExpressionNode, RuntimeHelper};
 use super::super::{
     context::CodegenContext,
     expression::generate_expression,
-    helpers::{camelize, escape_js_string, is_constant_simple_expression, is_valid_js_identifier},
+    helpers::{camelize, escape_js_string, is_constant_simple_expression},
 };
 use super::StaticMerge;
 use super::dynamic_arg::emit_dynamic_directive_arg;
 use super::v_model::generate_vmodel_prop;
-use vize_s0::{String, ToCompactString};
+use vize_l0::{String, ToCompactString};
 
 /// Check if an expression is a static literal (no runtime identifiers).
 /// Returns true for: object literals, array literals, string literals, numbers
@@ -175,14 +175,14 @@ fn generate_vbind_prop(
             is_class = *key == "class";
             is_style = *key == "style";
 
-            let base_key: vize_s0::String =
+            let base_key: vize_l0::String =
                 if has_camel || matches!(static_key_casing, StaticBindKeyCasing::Camelize) {
                     camelize(key)
                 } else {
                     key.to_compact_string()
                 };
 
-            let transformed_key: vize_s0::String = if has_prop {
+            let transformed_key: vize_l0::String = if has_prop {
                 // Add . prefix for DOM property binding
                 let mut name = String::with_capacity(1 + base_key.len());
                 name.push('.');
@@ -202,24 +202,18 @@ fn generate_vbind_prop(
                 ctx.push("ref_for: true, ");
             }
 
-            let needs_quotes = !is_valid_js_identifier(&transformed_key);
-            if needs_quotes {
-                ctx.push("\"");
-            }
             // Anchor the generated prop key back to the v-bind argument in
             // source, recording the original (untransformed) symbol so it lands
             // in the v3 `names` array. No-op without `source_map`.
-            ctx.record_mapping_named(exp.loc.span.start, exp.content);
-            ctx.push(&transformed_key);
-            if needs_quotes {
-                ctx.push("\"");
-            }
+            ctx.push_named_key(&transformed_key, exp.loc.span, exp.content);
             ctx.push(": ");
         }
     }
     if let Some(exp) = &dir.exp {
         if is_class {
-            if !ctx.skip_normalize {
+            // A lone JSX class reaches `createVNode` normalization as authored.
+            let normalize = !ctx.skip_normalize && !(ctx.jsx_class && static_class.is_none());
+            if normalize {
                 ctx.use_helper(RuntimeHelper::NormalizeClass);
                 ctx.push("_normalizeClass(");
             }
@@ -243,7 +237,7 @@ fn generate_vbind_prop(
             } else {
                 generate_expression(ctx, exp);
             }
-            if !ctx.skip_normalize {
+            if normalize {
                 ctx.push(")");
             }
         } else if is_style {
@@ -261,28 +255,17 @@ fn generate_vbind_prop(
             if let Some(static_val) = static_style {
                 let emit_static_style = |ctx: &mut CodegenContext| {
                     ctx.push("{");
-                    // Mirror Vue's `parseStringStyle` (regex `/;(?![^(]*\))/`): a `;`
-                    // inside parentheses (e.g. `url(a;b)`) is not a declaration
-                    // separator, and only the first `:` separates key from value.
-                    let mut emitted = 0;
-                    for declaration in split_style_declarations(static_val) {
-                        let declaration = declaration.trim();
-                        if declaration.is_empty() {
-                            continue;
-                        }
-                        // Skip orphan parts with no `:`; only push the separating
-                        // comma once a valid key/value pair is confirmed.
-                        let Some((key, value)) = declaration.split_once(':') else {
-                            continue;
-                        };
-                        if emitted > 0 {
+                    for (index, (key, value)) in vize_relief::parse_inline_style(static_val)
+                        .iter()
+                        .enumerate()
+                    {
+                        if index > 0 {
                             ctx.push(",");
                         }
-                        emitted += 1;
                         ctx.push("\"");
-                        ctx.push(&escape_js_string(key.trim()));
+                        ctx.push(&escape_js_string(key));
                         ctx.push("\":\"");
-                        ctx.push(&escape_js_string(value.trim()));
+                        ctx.push(&escape_js_string(value));
                         ctx.push("\"");
                     }
                     ctx.push("}");
@@ -310,29 +293,6 @@ fn generate_vbind_prop(
     } else {
         ctx.push("undefined");
     }
-}
-
-/// Split a static `style` attribute value into declarations on each `;` that is
-/// not inside parentheses, mirroring Vue's `parseStringStyle` regex
-/// `/;(?![^(]*\))/`. A `;` inside `url(a;b)` therefore stays within one
-/// declaration instead of being treated as a separator.
-fn split_style_declarations(value: &str) -> Vec<&str> {
-    let mut declarations = Vec::new();
-    let mut depth: i32 = 0;
-    let mut start = 0;
-    for (i, ch) in value.char_indices() {
-        match ch {
-            '(' => depth += 1,
-            ')' if depth > 0 => depth -= 1,
-            ';' if depth == 0 => {
-                declarations.push(&value[start..i]);
-                start = i + ch.len_utf8();
-            }
-            _ => {}
-        }
-    }
-    declarations.push(&value[start..]);
-    declarations
 }
 
 /// Generate v-on directive as a prop
@@ -380,18 +340,10 @@ fn generate_von_prop(ctx: &mut CodegenContext, dir: &DirectiveNode<'_>) {
                 dir.modifiers.iter().map(|m| m.content),
             );
 
-            let needs_quotes = !is_valid_js_identifier(&event_name);
-            if needs_quotes {
-                ctx.push("\"");
-            }
             // Anchor the generated event-handler key back to the v-on argument
             // in source, recording the original event name so it lands in the
             // v3 `names` array. No-op without `source_map`.
-            ctx.record_mapping_named(exp.loc.span.start, exp.content);
-            ctx.push(&event_name);
-            if needs_quotes {
-                ctx.push("\"");
-            }
+            ctx.push_named_key(&event_name, exp.loc.span, exp.content);
             ctx.push(": ");
         }
     }

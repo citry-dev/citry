@@ -2,7 +2,7 @@
 //!
 //! Transforms v-on (@ shorthand) directives for event handling.
 
-use vize_s0::String;
+use vize_l0::String;
 
 use crate::lane::TransformContext;
 use crate::{DirectiveNode, ExpressionNode, SimpleExpressionNode};
@@ -93,27 +93,61 @@ pub fn is_dynamic_event(dir: &DirectiveNode<'_>) -> bool {
     }
 }
 
-// Use utilities from S0.
-use vize_s0::{camelize, capitalize};
-
 /// Create on-event name from event name
 /// Converts kebab-case to camelCase (e.g., "select-koma" -> "onSelectKoma")
+///
+/// A `vue:` event names a vnode lifecycle hook: Vue's `transformOn` rewrites
+/// `vue:before-update` to `vnode-before-update`, so its key is
+/// `onVnodeBeforeUpdate`.
 pub fn create_on_name(event: &str) -> String {
-    let camel = camelize(event);
-    let cap = capitalize(&camel);
-    let mut result = String::with_capacity(2 + cap.len());
-    result.push_str("on");
-    result.push_str(&cap);
+    if let Some(hook) = event.strip_prefix("vue:") {
+        let mut vnode = String::with_capacity(6 + hook.len());
+        vnode.push_str("vnode-");
+        vnode.push_str(hook);
+        return create_on_name(&vnode);
+    }
+    let mut result = String::with_capacity(2 + event.len());
+    append_event_name_segment(&mut result, "on");
+    let mut chars = event.char_indices().peekable();
+    let mut start = 0;
+    let mut first = true;
+    while let Some((index, character)) = chars.next() {
+        if character == '-'
+            && let Some((next_index, next)) =
+                chars.next_if(|(_, next)| next.is_ascii_alphanumeric() || *next == '_')
+        {
+            append_event_name_segment(&mut result, event.split_at(index).0.split_at(start).1);
+            result.push(next.to_ascii_uppercase());
+            start = next_index + next.len_utf8();
+            first = false;
+        } else if first {
+            result.push(character.to_ascii_uppercase());
+            start = index + character.len_utf8();
+            first = false;
+        }
+    }
+    append_event_name_segment(&mut result, event.split_at(start).1);
     result
 }
+
+// Keep CompactString's growth path out of every create_on_name call site. This
+// transform is used by both DOM code generators, where cross-crate inlining can
+// otherwise duplicate the same append implementation in the emitted compiler.
+#[inline(never)]
+fn append_event_name_segment(result: &mut String, segment: &str) {
+    result.push_str(segment);
+}
+
+#[cfg(test)]
+mod name_tests;
 
 #[cfg(test)]
 mod tests {
     use super::{
-        EventModifiers, SimpleExpressionNode, camelize, create_on_name, needs_guard,
-        parse_event_modifiers,
+        EventModifiers, SimpleExpressionNode, create_on_name, needs_guard, parse_event_modifiers,
     };
     use crate::SourceLocation;
+    use vize_l0::camelize;
 
     #[test]
     fn test_parse_modifiers() {
@@ -155,7 +189,7 @@ mod tests {
 
     #[test]
     fn test_camelize() {
-        // Using S0 camelize (re-exported in this module).
+        // Using L0 camelize (re-exported in this module).
         assert_eq!(camelize("select-koma").as_str(), "selectKoma");
         assert_eq!(camelize("update-value").as_str(), "updateValue");
         assert_eq!(camelize("my-custom-event").as_str(), "myCustomEvent");

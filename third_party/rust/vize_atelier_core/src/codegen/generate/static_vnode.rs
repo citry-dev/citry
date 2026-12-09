@@ -1,10 +1,13 @@
 //! Serialization for fully-static nested VNodes.
 
-use vize_s0::{String, ensure_sufficient_stack};
+use vize_l0::{String, ensure_sufficient_stack};
 
 use crate::{ElementNode, PropNode, RuntimeHelper, TemplateChildNode};
 
-use super::super::{context::CodegenContext, helpers::escape_js_string};
+use super::super::{
+    context::CodegenContext,
+    helpers::{KeySpelling, escape_js_string, key_spelling},
+};
 
 /// Serialize a fully-static element as a nested `createElementVNode(...)` for a
 /// hoisted subtree. Children recurse the same way; text children collapse to a
@@ -36,9 +39,7 @@ pub(super) fn generate_static_element_to_bytes(
 }
 
 fn generate_static_children_to_bytes(ctx: &CodegenContext, el: &ElementNode<'_>, out: &mut String) {
-    if el.children.len() == 1
-        && let TemplateChildNode::Text(text) = &el.children[0]
-    {
+    if let [TemplateChildNode::Text(text)] = el.children.as_slice() {
         out.push('"');
         out.push_str(escape_js_string(text.content).as_str());
         out.push('"');
@@ -101,7 +102,7 @@ fn generate_static_child_array_to_bytes(
 fn build_static_props(el: &ElementNode<'_>) -> Option<String> {
     let mut buf = String::default();
     buf.push_str("{ ");
-    let mut seen: vize_s0::FxHashSet<vize_s0::String> = vize_s0::FxHashSet::default();
+    let mut seen: vize_l0::FxHashSet<vize_l0::String> = vize_l0::FxHashSet::default();
     let mut emitted = 0usize;
 
     for prop in el.props.iter() {
@@ -114,8 +115,11 @@ fn build_static_props(el: &ElementNode<'_>) -> Option<String> {
                 buf.push_str(", ");
             }
             emitted += 1;
-            let needs_quote = !crate::codegen::helpers::is_valid_js_identifier(attr.name);
-            if needs_quote {
+            let spelling = key_spelling(attr.name);
+            let needs_quote = spelling != KeySpelling::Bare;
+            if spelling == KeySpelling::Escaped {
+                crate::codegen::helpers::push_escaped_name(&mut buf, attr.name);
+            } else if needs_quote {
                 buf.push('"');
                 buf.push_str(attr.name);
                 buf.push('"');

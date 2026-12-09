@@ -57,7 +57,9 @@ _TREE_CODES = frozenset({"ExtendPoint", "InvalidEndTag", "MissingEndTag"})
 # One of those checks finds the author's mistake: a component inside a Vue
 # `v-for`, which only `<c-for>` can repeat.
 _COMPONENT_IN_V_FOR = "CITRY_COMPONENT_IN_V_FOR"
-# The compiler's code for an orphan `v-else`, which it reports without a position.
+# The compiler's code for an orphan `v-else`. It reports the whole directive
+# attribute as the position. A report with no position, or at a position where
+# no `v-else` starts, goes to the search in `_orphan_else_errors`.
 _ORPHAN_ELSE = "VElseNoAdjacentIf"
 # Same-length replacements that take a `v-else` or `v-else-if` out of its
 # chain without moving any other byte of the template. `v-else-if` becomes a
@@ -203,16 +205,31 @@ def lint_vue_compile(
 
 
 def _compile_errors(written: StaticVueTemplate) -> list[_CompilerError]:
-    """Compile the Vue template and return its errors, each once, with positionless orphan `v-else`s located."""
+    """Compile the Vue template and return its errors, each once, with each orphan `v-else` on its directive name."""
     response = _compile(written, written.compile_input.template)
+    template = written.compile_input.template.encode()
     errors: list[_CompilerError] = []
     seen: set[tuple[str, str, int | None, int | None]] = set()
+    orphans: list[_CompilerError] = []
     orphan_count = 0
+    unplaced = False
     for item in response:
         stage = str(item.get("stage"))
         code = str(item.get("code"))
-        if code == _ORPHAN_ELSE and item.get("start") is None:
+        if code == _ORPHAN_ELSE:
+            # The compiler's span covers the whole attribute and its message
+            # does not say which directive it means, so report the position
+            # of the directive name, with a message that names it.
             orphan_count += 1
+            start = item.get("start")
+            directive = next(
+                (directive for directive in written.else_directives if directive.vue_start == start),
+                None,
+            )
+            if directive is None or template[directive.vue_start : directive.vue_end].decode() not in _ELSE_STAND_INS:
+                unplaced = True
+            else:
+                orphans.append(_orphan_else_error(template, directive))
             continue
         # The other errors from the compiler's checks of Citry's call
         # records and of its own generated code describe this module's
@@ -231,8 +248,12 @@ def _compile_errors(written: StaticVueTemplate) -> list[_CompilerError]:
         if key not in seen:
             seen.add(key)
             errors.append(error)
-    if orphan_count:
+    # When one report has no position, or a position where no `v-else`
+    # starts, the search handles every orphan, because it counts them all.
+    if unplaced:
         errors.extend(_orphan_else_errors(written, orphan_count))
+    else:
+        errors.extend(orphans)
     return errors
 
 
@@ -240,13 +261,14 @@ def _orphan_else_errors(written: StaticVueTemplate, orphan_count: int) -> list[_
     """
     Find which `v-else` or `v-else-if` the compiler rejected.
 
-    The compiler reports an orphan `v-else` without a position. Taking a
-    group of them out of their chains (see `_ELSE_STAND_INS`) and compiling
-    again shows whether the group held an orphan, because taking one out
-    never makes another an orphan. A group that held none is dropped, and one
-    that did is split in half, so a long template needs a few compiles per
-    orphan rather than one per `v-else`. Each orphan is reported, including a
-    `v-else` that follows an orphan `v-else-if`.
+    Used when a report has no position, or a position where no `v-else`
+    starts. Taking a group of them out of their chains (see
+    `_ELSE_STAND_INS`) and compiling again shows whether the group held an
+    orphan, because taking one out never makes another an orphan. A group
+    that held none is dropped, and one that did is split in half, so a long
+    template needs a few compiles per orphan rather than one per `v-else`.
+    Each orphan is reported, including a `v-else` that follows an orphan
+    `v-else-if`.
     """
     template = written.compile_input.template.encode()
     candidates = [
@@ -261,11 +283,7 @@ def _orphan_else_errors(written: StaticVueTemplate, orphan_count: int) -> list[_
         for directive in group:
             name = template[directive.vue_start : directive.vue_end].decode()
             changed[directive.vue_start : directive.vue_end] = _ELSE_STAND_INS[name].encode()
-        remaining = sum(
-            1
-            for item in _compile(written, changed.decode())
-            if item.get("code") == _ORPHAN_ELSE and item.get("start") is None
-        )
+        remaining = sum(1 for item in _compile(written, changed.decode()) if item.get("code") == _ORPHAN_ELSE)
         return orphan_count - remaining
 
     def search(group: list[ElseDirective], held: int) -> None:
@@ -273,15 +291,7 @@ def _orphan_else_errors(written: StaticVueTemplate, orphan_count: int) -> list[_
             return
         if len(group) == 1:
             (directive,) = group
-            name = template[directive.vue_start : directive.vue_end].decode()
-            errors.append(
-                _CompilerError(
-                    _ORPHAN_ELSE,
-                    f"'{name}' has no element with 'v-if' or 'v-else-if' right before it.",
-                    directive.vue_start,
-                    directive.vue_end,
-                )
-            )
+            errors.append(_orphan_else_error(template, directive))
             return
         if held >= len(group) and all(_is_plain_else(template, directive) for directive in group):
             # Taking a plain `v-else` out of its chain changes only its own
@@ -299,6 +309,17 @@ def _orphan_else_errors(written: StaticVueTemplate, orphan_count: int) -> list[_
 
     search(candidates, orphans_in(candidates))
     return errors
+
+
+def _orphan_else_error(template: bytes, directive: ElseDirective) -> _CompilerError:
+    """Report one orphan `v-else` or `v-else-if` on its directive name."""
+    name = template[directive.vue_start : directive.vue_end].decode()
+    return _CompilerError(
+        _ORPHAN_ELSE,
+        f"'{name}' has no element with 'v-if' or 'v-else-if' right before it.",
+        directive.vue_start,
+        directive.vue_end,
+    )
 
 
 def _is_plain_else(template: bytes, directive: ElseDirective) -> bool:

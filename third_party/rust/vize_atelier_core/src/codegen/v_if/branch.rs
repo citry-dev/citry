@@ -7,7 +7,7 @@ use crate::{
     ElementNode, ElementType, ExpressionNode, ForNode, IfBranchNode, PropNode, RuntimeHelper,
     TemplateChildNode,
 };
-use vize_s0::ToCompactString;
+use vize_l0::ToCompactString;
 
 use super::{
     super::{
@@ -22,7 +22,7 @@ use super::{
             is_whitespace_or_comment,
         },
         expression::generate_expression,
-        helpers::{escape_js_string, is_builtin_component, to_valid_asset_identifier},
+        helpers::{is_builtin_component, js_string_contents, to_valid_asset_identifier},
         node::generate_node,
         patch_flag::{
             calculate_element_patch_info, calculate_element_patch_info_skip_is, patch_flag_name,
@@ -42,16 +42,29 @@ pub(super) fn generate_if_branch(
     branch: &IfBranchNode<'_>,
     branch_index: usize,
 ) {
+    super::once::generate_if_branch_content(ctx, &branch.children, branch, branch_index);
+}
+
+/// A branch's nodes: the branch's own children, or the children of the
+/// patterned-template scope that is the branch (see `generate_if_branch_for`).
+pub(super) fn generate_if_branch_nodes(
+    ctx: &mut CodegenContext,
+    children: &[TemplateChildNode<'_>],
+    branch: &IfBranchNode<'_>,
+    branch_index: usize,
+) {
     // Single child optimization
-    if branch.children.len() == 1 {
-        match &branch.children[0] {
-            TemplateChildNode::Element(el) => {
+    if let [only] = children {
+        match only {
+            TemplateChildNode::Element(el) if !ctx.is_authored_call(el) => {
                 // Check if it's a template element - treat as fragment
                 if el.tag_type == ElementType::Template {
                     // Template with single child -> unwrap to single element
-                    if el.children.len() == 1 {
-                        match &el.children[0] {
-                            TemplateChildNode::Element(inner) => {
+                    if let [only_child] = el.children.as_slice() {
+                        match only_child {
+                            TemplateChildNode::Element(inner) if !ctx.is_authored_call(inner) => {
+                                // Citry: a keyed child stays inside the branch
+                                // Fragment; its key is its own, not the branch's.
                                 if has_own_key(inner) {
                                     generate_if_branch_template_fragment(
                                         ctx,
@@ -92,16 +105,16 @@ pub(super) fn generate_if_branch(
             }
             _ => {
                 // Other node types - wrap in fragment
-                if let TemplateChildNode::For(for_node) = &branch.children[0] {
+                if let TemplateChildNode::For(for_node) = only {
                     generate_if_branch_for(ctx, for_node, branch, branch_index);
                 } else {
-                    generate_if_branch_fragment(ctx, branch, branch_index);
+                    generate_if_branch_template_fragment(ctx, children, branch, branch_index);
                 }
             }
         }
     } else {
         // Multiple children - wrap in fragment
-        generate_if_branch_fragment(ctx, branch, branch_index);
+        generate_if_branch_template_fragment(ctx, children, branch, branch_index);
     }
 }
 
@@ -121,6 +134,10 @@ fn generate_if_branch_for(
     branch: &IfBranchNode<'_>,
     branch_index: usize,
 ) {
+    if for_node.parse_result.match_scope {
+        super::once::generate_scope_branch(ctx, for_node, branch, branch_index);
+        return;
+    }
     super::super::v_for::generate_for_with_fragment_key(ctx, for_node, &|ctx| {
         super::generate_if_branch_key(ctx, branch, branch_index);
     });
@@ -142,7 +159,8 @@ fn generate_if_branch_slot(
     let generate_key = |ctx: &mut CodegenContext| generate_if_branch_key(ctx, branch, branch_index);
     generate_slot_outlet_props_with_key(ctx, el, &generate_key);
 
-    if !el.children.is_empty() {
+    let has_fallback = !el.children.is_empty();
+    if has_fallback {
         ctx.push(", () => [");
         let filtered: Vec<_> = el
             .children
@@ -155,9 +173,8 @@ fn generate_if_branch_slot(
             }
             generate_node(ctx, child);
         }
-        ctx.push("]");
     }
-    ctx.push(")");
+    ctx.finish_slot_outlet(if has_fallback { "])" } else { ")" }, has_fallback, true);
 }
 
 /// Generate component for if branch.
@@ -167,7 +184,7 @@ fn generate_if_branch_component(
     branch: &IfBranchNode<'_>,
     branch_index: usize,
 ) {
-    let is_dynamic = is_dynamic_component(el);
+    let is_dynamic = is_dynamic_component(el, ctx.source.as_str());
     let has_custom_dirs = has_custom_directives(el);
     if has_custom_dirs {
         ctx.use_helper(RuntimeHelper::WithDirectives);
@@ -184,9 +201,11 @@ fn generate_if_branch_component(
 
     let prev_skip_scope_id = ctx.skip_scope_id;
     ctx.use_helper(RuntimeHelper::CreateBlock);
-    ctx.push("(");
-    ctx.push_vnode_helper(RuntimeHelper::OpenBlock);
-    ctx.push("(), ");
+    ctx.push_mapped("(", el.loc.span.start);
+    if !ctx.untracked_children {
+        ctx.push_vnode_helper(RuntimeHelper::OpenBlock);
+        ctx.push("(), ");
+    }
     ctx.push_vnode_helper(RuntimeHelper::CreateBlock);
     ctx.push("(");
     // Generate component name
@@ -220,7 +239,7 @@ fn generate_if_branch_component(
             ctx.use_helper(RuntimeHelper::ResolveDynamicComponent);
             ctx.push(ctx.helper(RuntimeHelper::ResolveDynamicComponent));
             ctx.push("(\"");
-            ctx.push(name);
+            ctx.push(&js_string_contents(name));
             ctx.push("\")");
         } else {
             ctx.push("_component_component");
@@ -234,17 +253,9 @@ fn generate_if_branch_component(
     }
 
     let (mut patch_flag, dynamic_props) = if is_dynamic {
-        calculate_element_patch_info_skip_is(
-            el,
-            ctx.options.binding_metadata.as_ref(),
-            ctx.cache_handlers_in_current_scope(),
-        )
+        calculate_element_patch_info_skip_is(el, ctx)
     } else {
-        calculate_element_patch_info(
-            el,
-            ctx.options.binding_metadata.as_ref(),
-            ctx.cache_handlers_in_current_scope(),
-        )
+        calculate_element_patch_info(el, ctx)
     };
 
     if has_slot_children(el)
@@ -261,7 +272,9 @@ fn generate_if_branch_component(
     let has_patch_info = patch_flag.is_some() || dynamic_props.is_some();
 
     ctx.push(", ");
-    generate_if_branch_props(ctx, el, branch, branch_index, is_dynamic);
+    ctx.with_component_props(|ctx| {
+        generate_if_branch_props(ctx, el, branch, branch_index, is_dynamic);
+    });
 
     ctx.skip_scope_id = prev_skip_scope_id;
 
@@ -303,9 +316,7 @@ fn generate_if_branch_component(
             if i > 0 {
                 ctx.push(", ");
             }
-            ctx.push("\"");
-            ctx.push(prop);
-            ctx.push("\"");
+            ctx.push_string_literal(prop);
         }
         ctx.push("]");
     }
@@ -327,11 +338,7 @@ fn generate_if_branch_element(
     branch: &IfBranchNode<'_>,
     branch_index: usize,
 ) {
-    let (patch_flag, dynamic_props) = calculate_element_patch_info(
-        el,
-        ctx.options.binding_metadata.as_ref(),
-        ctx.cache_handlers_in_current_scope(),
-    );
+    let (patch_flag, dynamic_props) = calculate_element_patch_info(el, ctx);
     let has_patch_info = patch_flag.is_some() || dynamic_props.is_some();
 
     let has_custom_dirs = has_custom_directives(el);
@@ -355,12 +362,14 @@ fn generate_if_branch_element(
     }
 
     ctx.use_helper(RuntimeHelper::CreateElementBlock);
-    ctx.push("(");
-    ctx.push_vnode_helper(RuntimeHelper::OpenBlock);
-    ctx.push("(), ");
+    ctx.push_mapped("(", el.loc.span.start);
+    if !ctx.untracked_children {
+        ctx.push_vnode_helper(RuntimeHelper::OpenBlock);
+        ctx.push("(), ");
+    }
     ctx.push_vnode_helper(RuntimeHelper::CreateElementBlock);
     ctx.push("(\"");
-    ctx.push(el.tag);
+    ctx.push_tag(el);
     ctx.push("\"");
 
     ctx.push(", ");
@@ -369,16 +378,10 @@ fn generate_if_branch_element(
     // Generate children if any
     if !el.children.is_empty() {
         ctx.push(", ");
-        if el.children.len() == 1 {
-            if let TemplateChildNode::Text(text) = &el.children[0] {
-                ctx.push("\"");
-                ctx.push(&escape_js_string(text.content));
-                ctx.push("\"");
-            } else {
-                ctx.with_parent_namespace(child_namespace(el), |ctx| {
-                    generate_if_branch_children(ctx, &el.children);
-                });
-            }
+        if let [TemplateChildNode::Text(text)] = el.children.as_slice() {
+            ctx.push("\"");
+            ctx.push_text(text);
+            ctx.push("\"");
         } else {
             ctx.with_parent_namespace(child_namespace(el), |ctx| {
                 generate_if_branch_children(ctx, &el.children);
@@ -403,9 +406,7 @@ fn generate_if_branch_element(
             if i > 0 {
                 ctx.push(", ");
             }
-            ctx.push("\"");
-            ctx.push(prop);
-            ctx.push("\"");
+            ctx.push_string_literal(prop);
         }
         ctx.push("]");
     }
@@ -423,7 +424,7 @@ fn generate_if_branch_element(
     }
 }
 
-/// Generate template fragment for if branch (multiple children from template).
+/// Generate a keyed fragment for an if branch with several children.
 fn generate_if_branch_template_fragment(
     ctx: &mut CodegenContext,
     children: &[TemplateChildNode<'_>],
@@ -432,9 +433,11 @@ fn generate_if_branch_template_fragment(
 ) {
     ctx.use_helper(RuntimeHelper::CreateElementBlock);
     ctx.use_helper(RuntimeHelper::Fragment);
-    ctx.push("(");
-    ctx.push_vnode_helper(RuntimeHelper::OpenBlock);
-    ctx.push("(), ");
+    ctx.push_mapped("(", branch.loc.span.start);
+    if !ctx.untracked_children {
+        ctx.push_vnode_helper(RuntimeHelper::OpenBlock);
+        ctx.push("(), ");
+    }
     ctx.push_vnode_helper(RuntimeHelper::CreateElementBlock);
     ctx.push("(");
     ctx.push(ctx.helper(RuntimeHelper::Fragment));
@@ -442,27 +445,6 @@ fn generate_if_branch_template_fragment(
     generate_if_branch_key(ctx, branch, branch_index);
     ctx.push(" }, ");
     generate_children_force_array(ctx, children);
-    ctx.push(", 64 /* STABLE_FRAGMENT */))");
-}
-
-/// Generate fragment wrapper for if branch with multiple children.
-fn generate_if_branch_fragment(
-    ctx: &mut CodegenContext,
-    branch: &IfBranchNode<'_>,
-    branch_index: usize,
-) {
-    ctx.use_helper(RuntimeHelper::CreateElementBlock);
-    ctx.use_helper(RuntimeHelper::Fragment);
-    ctx.push("(");
-    ctx.push_vnode_helper(RuntimeHelper::OpenBlock);
-    ctx.push("(), ");
-    ctx.push_vnode_helper(RuntimeHelper::CreateElementBlock);
-    ctx.push("(");
-    ctx.push(ctx.helper(RuntimeHelper::Fragment));
-    ctx.push(", { key: ");
-    generate_if_branch_key(ctx, branch, branch_index);
-    ctx.push(" }, ");
-    generate_children_force_array(ctx, &branch.children);
     ctx.push(", 64 /* STABLE_FRAGMENT */))");
 }
 
@@ -492,7 +474,7 @@ fn generate_if_branch_children(ctx: &mut CodegenContext, children: &[TemplateChi
                 }
                 TemplateChildNode::Text(text) => {
                     ctx.push("\"");
-                    ctx.push(&escape_js_string(text.content));
+                    ctx.push_text(text);
                     ctx.push("\"");
                 }
                 _ => {}

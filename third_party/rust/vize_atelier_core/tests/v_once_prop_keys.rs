@@ -1,13 +1,14 @@
+#![expect(clippy::disallowed_macros, reason = "insta and fixtures use format!")]
 use oxc_allocator::Allocator;
 use oxc_parser::Parser;
 use oxc_span::SourceType;
 use vize_atelier_core::{
     CodegenMode, CodegenOptions, TransformOptions, generate, parse, transform,
 };
-use vize_s0::String;
+use vize_l0::String;
 
 fn compile_module(source: &str) -> String {
-    let allocator = vize_s0::Allocator::new();
+    let allocator = vize_l0::Allocator::new();
     let (mut root, errors) = parse(&allocator, source);
     assert!(errors.is_empty(), "template parse errors: {errors:?}");
     transform(&allocator, &mut root, TransformOptions::default(), None);

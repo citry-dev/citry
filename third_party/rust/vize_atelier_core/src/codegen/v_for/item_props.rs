@@ -10,7 +10,7 @@ use crate::codegen::{
         StaticMerge, duplicate_von_event_keys, generate_merged_event_handlers, get_von_event_key,
     },
 };
-use vize_s0::{FxHashSet, String};
+use vize_l0::{FxHashSet, String};
 
 pub(super) enum EventPropAction {
     Single,
@@ -84,20 +84,51 @@ pub(super) fn is_for_item_segment_skip_prop(prop: &PropNode<'_>, skip_is_prop: b
     )
 }
 
+/// A bare `<template v-for>` around one key-less component renders it directly.
+pub(super) fn unwrap_template_sole_component<'a>(el: &'a ElementNode<'a>) -> &'a ElementNode<'a> {
+    crate::steps::v_for::template_item_component(el).unwrap_or(el)
+}
+
 pub(super) fn unwrap_template_single_element<'a>(
+    ctx: &CodegenContext,
     el: &'a ElementNode<'a>,
 ) -> Option<&'a ElementNode<'a>> {
-    if el.tag_type != ElementType::Template || el.children.len() != 1 {
+    if el.tag_type != ElementType::Template {
         return None;
     }
-    let TemplateChildNode::Element(child_el) = &el.children[0] else {
+    let [TemplateChildNode::Element(child_el)] = el.children.as_slice() else {
         return None;
     };
-    (child_el.tag_type == ElementType::Element).then_some(child_el)
+    (!ctx.is_authored_call(child_el) && child_el.tag_type == ElementType::Element)
+        .then_some(child_el)
 }
 
 pub(super) fn push_null_props_if_missing(ctx: &mut CodegenContext, emitted_props: bool) {
     if !emitted_props {
         ctx.push(", null");
     }
+}
+
+/// Whether a stable `v-for` item root must stay a block, as Vue's
+/// `isBlockRequired`: a custom directive, or a `@vue:before-update` hook, on
+/// an element with children runs `beforeUpdate` before its children patch
+/// only when the element owns their block.
+pub(super) fn item_requires_block(el: &ElementNode<'_>) -> bool {
+    if el.children.is_empty() {
+        return false;
+    }
+    el.props.iter().any(|prop| {
+        let PropNode::Directive(dir) = prop else {
+            return false;
+        };
+        match dir.name {
+            "on" => matches!(
+                &dir.arg,
+                Some(crate::ExpressionNode::Simple(arg))
+                    if arg.is_static
+                        && matches!(arg.content, "vue:before-update" | "vue:beforeUpdate")
+            ),
+            _ => false,
+        }
+    }) || crate::codegen::element::has_custom_directives(el)
 }

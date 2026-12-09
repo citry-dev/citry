@@ -6,6 +6,7 @@
 
 mod branch;
 mod generate;
+mod once;
 mod props;
 
 use crate::{IfBranchNode, IfNode, PropNode, RuntimeHelper};
@@ -13,10 +14,18 @@ use crate::{IfBranchNode, IfNode, PropNode, RuntimeHelper};
 use super::{context::CodegenContext, expression::generate_expression, helpers::escape_js_string};
 
 use branch::generate_if_branch;
-use vize_s0::ToCompactString;
+use vize_l0::ToCompactString;
 
 /// Generate if node.
 pub fn generate_if(ctx: &mut CodegenContext, if_node: &IfNode<'_>) {
+    if once::chain_is_once(if_node) {
+        super::element::generate_v_once_cached(ctx, |ctx| generate_if_chain(ctx, if_node));
+    } else {
+        generate_if_chain(ctx, if_node);
+    }
+}
+
+fn generate_if_chain(ctx: &mut CodegenContext, if_node: &IfNode<'_>) {
     ctx.use_helper(RuntimeHelper::OpenBlock);
 
     // Vue always imports createCommentVNode for v-if nodes
@@ -72,7 +81,11 @@ pub fn generate_if(ctx: &mut CodegenContext, if_node: &IfNode<'_>) {
         ctx.newline();
         ctx.push(": ");
         ctx.push(ctx.helper(RuntimeHelper::CreateComment));
-        ctx.push("(\"v-if\", true)");
+        if ctx.development {
+            ctx.push("(\"v-if\", true)");
+        } else {
+            ctx.push("(\"\", true)");
+        }
     }
 
     ctx.deindent();

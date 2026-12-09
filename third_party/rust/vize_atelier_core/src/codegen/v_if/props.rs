@@ -1,7 +1,7 @@
 //! Source-ordered props generation for v-if branches.
 
-use crate::{ElementNode, ExpressionNode, IfBranchNode, PropNode, RuntimeHelper};
-use vize_s0::{FxHashSet, String};
+use crate::{ElementNode, ElementType, ExpressionNode, IfBranchNode, PropNode, RuntimeHelper};
+use vize_l0::{FxHashSet, String};
 
 use super::{
     super::{
@@ -21,6 +21,22 @@ use super::{
 };
 
 pub(super) fn generate_if_branch_props(
+    ctx: &mut CodegenContext,
+    el: &ElementNode<'_>,
+    branch: &IfBranchNode<'_>,
+    branch_index: usize,
+    skip_is_prop: bool,
+) {
+    // A native branch root keeps uppercase event names as `on:` keys.
+    let plain = core::mem::replace(
+        &mut ctx.props_is_plain_element,
+        el.tag_type == ElementType::Element,
+    );
+    branch_props(ctx, el, branch, branch_index, skip_is_prop);
+    ctx.props_is_plain_element = plain;
+}
+
+fn branch_props(
     ctx: &mut CodegenContext,
     el: &ElementNode<'_>,
     branch: &IfBranchNode<'_>,
@@ -73,7 +89,7 @@ pub(super) fn generate_if_branch_props(
 
         flush_segment(
             ctx,
-            &el.props[segment_start..index],
+            el.props.get(segment_start..index).unwrap_or_default(),
             branch,
             branch_index,
             key_pending,
@@ -92,13 +108,16 @@ pub(super) fn generate_if_branch_props(
             ctx.push(ctx.helper(RuntimeHelper::ToHandlers));
             ctx.push("(");
             generate_expression(ctx, expression);
-            ctx.push(", true)");
+            if el.tag_type == ElementType::Element {
+                ctx.push(", true");
+            }
+            ctx.push(")");
         }
     }
 
     flush_segment(
         ctx,
-        &el.props[segment_start..],
+        el.props.get(segment_start..).unwrap_or_default(),
         branch,
         branch_index,
         key_pending,
@@ -112,7 +131,7 @@ pub(super) fn generate_if_branch_props(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "independent codegen inputs")]
 fn flush_segment(
     ctx: &mut CodegenContext,
     props: &[PropNode<'_>],
@@ -146,7 +165,7 @@ fn push_separator(ctx: &mut CodegenContext, first_arg: &mut bool) {
     *first_arg = false;
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "independent codegen inputs")]
 fn generate_segment_object(
     ctx: &mut CodegenContext,
     props: &[PropNode<'_>],

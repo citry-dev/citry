@@ -20,13 +20,16 @@ legacy = ["vize_relief/_legacy", "vize_armature/legacy"]
 # the atelier transform/codegen sites dual-runs the legacy re-parse and panics
 # on divergence. `cfg(test)` arms it for this crate's own unit tests; this
 # feature arms it for integration/corpus binaries. Off in production builds.
-davinci-differential = []
+legacy-differential = []
+# Deprecated published feature spelling; keep as a compatibility alias.
+davinci-differential = ["legacy-differential"]
 
 [dependencies]
-vize_s0 = { workspace = true }
+vize_l0 = { workspace = true }
 vize_croquis = { workspace = true }
 vize_relief = { workspace = true }
 vize_armature = { workspace = true }
+vize_l2 = { workspace = true }
 
 memoffset = { workspace = true }
 compact_str = { workspace = true }
@@ -49,16 +52,19 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 
 [[test]]
-name = "davinci_s2_transform_corpus"
-required-features = ["davinci-differential"]
+name = "davinci_l2_transform_corpus"
+required-features = ["legacy-differential"]
 
 # Vue 2 dialect dual-run. The shipped `.sync` / `slot-scope` / filter
 # expansion lives behind `legacy`, so this witness cannot ride the
 # default workspace test; clippy-and-test invokes it explicitly.
 [[test]]
-name = "davinci_s2_transform_vue2"
+name = "davinci_l2_transform_vue2"
 required-features = ["legacy"]
 
 [[bench]]
 name = "davinci"
 harness = false
+
+[lints]
+workspace = true

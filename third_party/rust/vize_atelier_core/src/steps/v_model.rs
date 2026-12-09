@@ -5,7 +5,7 @@
 use oxc_ast::ast::Expression;
 use oxc_parser::Parser;
 use oxc_span::SourceType;
-use vize_s0::{Box, String, Vec};
+use vize_l0::{Box, String, Vec};
 
 use crate::lane::TransformContext;
 use crate::{
@@ -69,10 +69,11 @@ pub(crate) fn supports_plain_element_model_argument(
         || (allow_static && matches!(arg, Some(ExpressionNode::Simple(arg)) if arg.is_static))
 }
 
-pub(crate) fn model_update_listener_name(argument: Option<&str>) -> String {
+/// The `update:<argument>` event a v-model listens for (`modelValue` by default).
+pub(crate) fn model_update_event(argument: Option<&str>) -> String {
     let argument = argument.unwrap_or("modelValue");
-    let mut name = String::with_capacity(9 + argument.len());
-    name.push_str("onUpdate:");
+    let mut name = String::with_capacity(7 + argument.len());
+    name.push_str("update:");
     name.push_str(argument);
     name
 }
@@ -294,7 +295,7 @@ pub fn get_model_event_prop(el: &ElementNode<'_>) -> (&'static str, &'static str
 mod tests {
     use super::{SimpleExpressionNode, Vec, parse_model_modifiers, supports_v_model};
     use crate::SourceLocation;
-    use vize_s0::Allocator;
+    use vize_l0::Allocator;
 
     #[test]
     fn test_parse_modifiers() {

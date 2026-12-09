@@ -41,8 +41,8 @@ pub fn get_if_condition<'a>(el: &'a ElementNode<'a>) -> Option<&'a ExpressionNod
 /// Remove v-if/v-else-if/v-else directive from element props
 pub fn remove_if_directive(el: &mut ElementNode<'_>) {
     let mut i = 0;
-    while i < el.props.len() {
-        if let PropNode::Directive(dir) = &el.props[i]
+    while let Some(prop) = el.props.get(i) {
+        if let PropNode::Directive(dir) = prop
             && (dir.name == "if" || dir.name == "else-if" || dir.name == "else")
         {
             el.props.remove(i);
@@ -66,7 +66,7 @@ mod tests {
     use super::{has_v_else, has_v_else_if, has_v_if};
     use crate::TemplateChildNode;
     use crate::parser::parse;
-    use vize_s0::Allocator;
+    use vize_l0::Allocator;
 
     #[test]
     fn test_has_v_if() {

@@ -43,7 +43,7 @@
 //! dialect (its call site is guarded by `supports_v2_event_sugar`).
 
 use vize_armature::legacy::LegacyDialectCapabilities;
-use vize_s0::{Allocator, Box, String, Vec, ensure_sufficient_stack};
+use vize_l0::{Allocator, Box, String, Vec, ensure_sufficient_stack};
 
 use crate::{
     DirectiveNode, ElementNode, ExpressionNode, PropNode, RootNode, SimpleExpressionNode,
@@ -191,7 +191,7 @@ fn desugar_scoped_slot_attrs<'a>(allocator: &'a Allocator, el: &mut ElementNode<
         return;
     }
 
-    let PropNode::Attribute(scope_attr) = &el.props[scope_idx] else {
+    let Some(PropNode::Attribute(scope_attr)) = el.props.get(scope_idx) else {
         return;
     };
     let slot_props = scope_attr
@@ -207,7 +207,7 @@ fn desugar_scoped_slot_attrs<'a>(allocator: &'a Allocator, el: &mut ElementNode<
         .iter()
         .position(|prop| matches!(prop, PropNode::Attribute(attr) if attr.name == "slot"));
     let slot_name = slot_name_idx.and_then(|idx| {
-        if let PropNode::Attribute(attr) = &el.props[idx] {
+        if let Some(PropNode::Attribute(attr)) = el.props.get(idx) {
             attr.value
                 .as_ref()
                 .map(|value| (value.content, value.loc.clone()))
@@ -224,10 +224,13 @@ fn desugar_scoped_slot_attrs<'a>(allocator: &'a Allocator, el: &mut ElementNode<
         ))
     });
     let exp = slot_props.map(|(props, loc)| {
-        ExpressionNode::Simple(Box::new_in(
-            SimpleExpressionNode::new(props, false, loc),
-            &allocator,
-        ))
+        // This is the original attribute's first compiler parameter admission;
+        // modern directives already receive the same role from Armature.
+        let mut expression = SimpleExpressionNode::new(props, false, loc);
+        expression.js_ast = Some(vize_armature::parser::retain_slot_parameters_in(
+            allocator, props,
+        ));
+        ExpressionNode::Simple(Box::new_in(expression, &allocator))
     });
 
     let v_slot = PropNode::Directive(Box::new_in(
@@ -303,5 +306,4 @@ pub(crate) fn desugar_v2_v_on_modifiers(dir: &mut DirectiveNode<'_>) {
 }
 
 #[cfg(test)]
-#[allow(clippy::disallowed_macros)]
 mod tests;

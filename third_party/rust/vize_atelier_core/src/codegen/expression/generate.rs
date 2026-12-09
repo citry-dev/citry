@@ -3,22 +3,15 @@
 //! Handles generating event handler expressions with proper arrow function
 //! wrapping, TypeScript stripping, and identifier prefixing.
 
-use crate::{CompoundExpressionChild, ExpressionNode};
+use crate::{CompoundExpressionChild, ExpressionNode, SimpleExpressionNode};
 
 use super::{
     super::context::CodegenContext,
     generate_simple_expression,
-    prefix_context::{prefix_identifiers_with_context, prefix_identifiers_with_context_node},
+    prefix_context::{prefix_identifiers_in_scope, prefix_node_in_scope},
     scope_prefix::{contains_slot_param_scope_prefix, strip_scope_prefixes_for_slot_params},
 };
-use vize_s0::String;
-
-/// Generate a simple expression with appropriate prefix.
-/// Used for ref attribute values that need `$setup.` prefix in function mode.
-#[allow(dead_code)]
-pub fn generate_simple_expression_with_prefix(ctx: &CodegenContext, content: &str) -> String {
-    prefix_identifiers_with_context(content, ctx)
-}
+use vize_l0::String;
 
 /// Check if a string is a member-expression style handler reference.
 /// This includes forms like `_ctx.foo`, `$setup.bar`, and `_unref(store).save`.
@@ -26,33 +19,28 @@ pub fn is_simple_member_expression(s: &str) -> bool {
     crate::steps::is_event_handler_reference_expression(s)
 }
 
-/// Check if an event handler expression is an inline handler.
-/// Inline handlers are expressions that are NOT simple identifiers or member expressions.
-#[allow(dead_code)]
-pub fn is_inline_handler(ctx: &CodegenContext, exp: &ExpressionNode<'_>) -> bool {
-    match exp {
-        ExpressionNode::Simple(simple) => {
-            if simple.is_static {
-                return false;
-            }
+/// Content the transform already classified and rewrote.
+fn is_transformed_handler(simple: &SimpleExpressionNode<'_>) -> bool {
+    simple.is_ref_transformed && simple.is_handler_key
+}
 
-            // The handler shape is judged on the text Vue reads, so a
-            // reference cannot change which kind of handler it is.
-            let content = crate::entity::authored_expression_text(&ctx.source, simple.loc.span);
-            let content = content.as_str();
+fn is_transformed_reference_candidate(simple: &SimpleExpressionNode<'_>) -> bool {
+    is_transformed_handler(simple) && !simple.content.trim_start().starts_with("$event =>")
+}
 
-            if crate::steps::expression::is_function_expression(content) {
-                return false;
-            }
-
-            if crate::steps::is_simple_identifier(content) || is_simple_member_expression(content) {
-                return false;
-            }
-
-            true
-        }
-        ExpressionNode::Compound(_) => true,
+/// Whether a `v-on` value is a method reference (`isMemberExpression` in
+/// `@vue/compiler-core`), as authored rather than as rewritten: `_unref(fn)`
+/// is still a reference to `fn`.
+pub(crate) fn is_member_handler(simple: &SimpleExpressionNode<'_>) -> bool {
+    if simple.is_static || simple.content.trim().is_empty() {
+        return false;
     }
+    if is_transformed_handler(simple) {
+        // Inline statements and `v-model` updates leave as `$event => …`.
+        return is_transformed_reference_candidate(simple)
+            && !crate::steps::expression::is_function_expression_node(simple);
+    }
+    crate::steps::expression::is_event_handler_reference_node(simple)
 }
 
 /// Generate event handler expression.
@@ -73,14 +61,21 @@ pub fn generate_event_handler(
                 return;
             }
 
+            if simple.content.trim().is_empty() {
+                ctx.push("() => {}");
+                return;
+            }
+
             let processed: String = if simple.is_ref_transformed {
                 simple.content.into()
             } else {
                 let content = &simple.content;
 
-                // Step 1: Strip TypeScript if needed
-                let ts_stripped: String = if ctx.options.is_ts && content.contains(" as ") {
-                    crate::steps::strip_typescript_from_expression(content)
+                // Step 1: Strip TypeScript if needed. Parameter annotations
+                // (`event: MouseEvent`) are types too; limiting the strip to
+                // ` as ` left the JS parse failing and host globals bare.
+                let ts_stripped: String = if ctx.options.is_ts {
+                    crate::steps::erase_typescript(content, false)
                 } else {
                     (*content).into()
                 };
@@ -90,9 +85,17 @@ pub fn generate_event_handler(
                 // applies (P1-7); TS-stripped text that changed falls back.
                 if ctx.options.prefix_identifiers {
                     if ts_stripped.as_str() == simple.content {
-                        prefix_identifiers_with_context_node(simple, ctx)
+                        let implicit_event =
+                            !crate::steps::expression::is_function_expression_node(simple)
+                                && !crate::steps::expression::is_event_handler_reference_node(
+                                    simple,
+                                );
+                        prefix_node_in_scope(simple, ctx, implicit_event)
                     } else {
-                        prefix_identifiers_with_context(&ts_stripped, ctx)
+                        let implicit_event =
+                            !crate::steps::expression::is_function_expression(&ts_stripped)
+                                && !is_simple_member_expression(&ts_stripped);
+                        prefix_identifiers_in_scope(&ts_stripped, ctx, implicit_event)
                     }
                 } else {
                     ts_stripped
@@ -124,12 +127,14 @@ pub fn generate_event_handler(
                 processed.clone()
             };
             if is_function {
-                ctx.push(&written);
+                ctx.push_expression(&written, simple.loc.span);
                 return;
             }
 
             // Check if it's a simple identifier or member expression (method name/reference)
-            let is_member_ref = if is_node_text {
+            let is_member_ref = if is_transformed_reference_candidate(simple) {
+                true
+            } else if is_node_text {
                 crate::steps::expression::is_event_handler_reference_node(simple)
             } else {
                 is_simple_member_expression(&processed)
@@ -138,12 +143,12 @@ pub fn generate_event_handler(
             if crate::steps::is_simple_identifier(&processed) || is_member_ref {
                 if for_caching {
                     ctx.push("(...args) => (");
-                    ctx.push(&processed);
+                    ctx.push_expression(&processed, simple.loc.span);
                     ctx.push(" && ");
-                    ctx.push(&processed);
+                    ctx.push_expression(&processed, simple.loc.span);
                     ctx.push("(...args))");
                 } else {
-                    ctx.push(&processed);
+                    ctx.push_expression(&processed, simple.loc.span);
                 }
                 return;
             }
@@ -152,11 +157,11 @@ pub fn generate_event_handler(
             // multi-statement body with no surrounding spaces (`$event => {...}`).
             if processed.contains(';') {
                 ctx.push("$event => {");
-                ctx.push(&processed);
+                ctx.push_expression(&processed, simple.loc.span);
                 ctx.push("}");
             } else {
                 ctx.push("$event => (");
-                ctx.push(&processed);
+                ctx.push_expression(&processed, simple.loc.span);
                 ctx.push(")");
             }
         }
@@ -180,14 +185,21 @@ pub fn generate_event_handler(
 }
 
 #[cfg(test)]
-#[allow(clippy::disallowed_macros)]
+mod reference_tests;
+
+#[cfg(test)]
+#[expect(clippy::disallowed_macros, reason = "insta and fixtures use format!")]
 mod tests {
-    use super::generate_simple_expression_with_prefix;
+    use super::prefix_identifiers_in_scope;
     use crate::codegen::context::CodegenContext;
     use crate::codegen::expression::{generate_event_handler, generate_simple_expression};
     use crate::options::{BindingMetadata, BindingType, CodegenOptions};
     use crate::{ExpressionNode, SimpleExpressionNode, SourceLocation};
-    use vize_s0::{Allocator, FxHashMap};
+    use vize_l0::{Allocator, FxHashMap, String};
+
+    fn generate_simple_expression_with_prefix(ctx: &CodegenContext, content: &str) -> String {
+        prefix_identifiers_in_scope(content, ctx, false)
+    }
 
     #[test]
     fn test_shorthand_property_expansion() {
@@ -307,7 +319,7 @@ mod tests {
 
         let allocator = Allocator::new();
         let mut ctx = CodegenContext::new(options);
-        let exp = ExpressionNode::Simple(vize_s0::Box::new_in(
+        let exp = ExpressionNode::Simple(vize_l0::Box::new_in(
             SimpleExpressionNode {
                 content: "$event => (selectedFolders.value = selectedFolders.value.filter((f) => f.id !== folder.value.id))",
                 is_static: false,

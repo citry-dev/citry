@@ -20,7 +20,7 @@ env:
   # Rust version, the compiler the published wheels use; the toolchain
   # validator checks this pin. The shared wheel build ignores this variable
   # and uses the compiler in rust-toolchain.toml.
-  RUSTUP_TOOLCHAIN: "1.97.0"
+  RUSTUP_TOOLCHAIN: "1.100.0"
   SCCACHE_GHA_ENABLED: "true"
   RUSTC_WRAPPER: "sccache"
   # The public URL the built site targets (canonical, Open Graph, sitemap). Keep
@@ -71,7 +71,7 @@ jobs:
 
       # `build-tag` below syncs the tagged checkout in its own worktree and
       # environment, which compiles that tag's citry_core extension, so this
-      # job installs Rust 1.97.0 and sccache for that build. The Rust cache
+      # job installs Rust 1.100.0 and sccache for that build. The Rust cache
       # step saves only this checkout's target folder, which holds the
       # shared wheel build when the wheel cache missed.
       - name: Install Rust toolchain
@@ -93,7 +93,7 @@ jobs:
       # these exact Rust sources by an earlier run when one exists. The Rust
       # cache step above already saves the target folder. The empty
       # RUSTUP_TOOLCHAIN lets the wheel build install and log the compiler
-      # in rust-toolchain.toml instead of the 1.97.0 pin above.
+      # in rust-toolchain.toml instead of the 1.100.0 pin above.
       - name: Restore or build the citry-core wheel
         id: core
         uses: ./.github/actions/citry-core-wheel

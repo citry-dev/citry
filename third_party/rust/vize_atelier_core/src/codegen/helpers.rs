@@ -1,28 +1,14 @@
 //! Utility functions for code generation.
 
 mod constant_expression;
+mod escape_gate;
 
 pub use self::constant_expression::is_constant_simple_expression;
+use self::escape_gate::byte_may_need_js_escaping;
 use crate::RuntimeHelper;
-use vize_s0::ToCompactString;
+use vize_l0::{ToCompactString, general::quoted_name, js_string::push_js_string_literal};
 
-/// Returns true if a byte may belong to a character that `escape_js_string`
-/// would rewrite (an escape-requiring char). Used as a cheap fast-path gate:
-/// when no byte of the input matches, the string passes through unchanged.
-///
-/// The control characters the slow path escapes are exactly the Unicode `Cc`
-/// category: C0 (U+0000..=U+001F), DEL (U+007F), and C1 (U+0080..=U+009F),
-/// because the catch-all arm uses `char::is_control()`. In UTF-8 those are the
-/// bytes `0x00..=0x1F`, `0x7F`, and the two-byte sequences `0xC2 0x80..=0xC2
-/// 0x9F`. We flag every `0xC2` lead byte (a conservative superset of the C1
-/// range) so a C1 control can never slip through the fast path; this is the
-/// subtle case a naive `b < 0x20` check would miss. All other non-ASCII bytes
-/// (lead `>= 0xC3` and continuation bytes) encode characters `>= U+00C0`, none
-/// of which are control characters, so they are safe to pass through.
-#[inline]
-fn byte_may_need_js_escaping(b: u8) -> bool {
-    b < 0x20 || b == b'"' || b == b'\\' || b == 0x7F || b == 0xC2
-}
+pub(super) use quoted_name::{KeySpelling, key_spelling};
 
 /// Escape a string for use in JavaScript string literals.
 ///
@@ -41,12 +27,10 @@ pub fn escape_js_string(s: &str) -> String {
 
     let mut result = String::with_capacity(s.len());
     fn push_hex4(out: &mut String, value: u32) {
-        const HEX: &[u8; 16] = b"0123456789abcdef";
         out.push_str("\\u");
-        out.push(HEX[((value >> 12) & 0xF) as usize] as char);
-        out.push(HEX[((value >> 8) & 0xF) as usize] as char);
-        out.push(HEX[((value >> 4) & 0xF) as usize] as char);
-        out.push(HEX[(value & 0xF) as usize] as char);
+        for shift in [12, 8, 4, 0] {
+            out.push(char::from_digit((value >> shift) & 0xF, 16).unwrap_or('0'));
+        }
     }
     for c in s.chars() {
         match c {
@@ -65,6 +49,27 @@ pub fn escape_js_string(s: &str) -> String {
         }
     }
     result
+}
+
+/// The contents of the double-quoted JavaScript string literal that spells
+/// `name` exactly. Unlike [`escape_js_string`], `name` is final text (a tag
+/// name, an already decoded attribute value): no entity in it is decoded.
+pub(super) fn js_string_contents(name: &str) -> String {
+    let mut literal = String::with_capacity(name.len() + 2);
+    push_js_string_literal(&mut literal, name);
+    // Drop the opening and the closing quote.
+    let end = literal.len().saturating_sub(1);
+    String::from(literal.get(1..end).unwrap_or(name))
+}
+
+/// Append the double-quoted JavaScript string literal of a key spelled
+/// [`KeySpelling::Escaped`].
+#[cold]
+#[inline(never)]
+pub(super) fn push_escaped_name(out: &mut String, name: &str) {
+    out.push('"');
+    out.push_str(&quoted_name::escaped_name_contents(name));
+    out.push('"');
 }
 
 /// Check if a string is a valid JavaScript identifier (doesn't need quoting)
@@ -105,85 +110,99 @@ pub fn to_valid_asset_identifier(kind: &str, name: &str) -> String {
     ident
 }
 
-/// Default helper alias function
-pub fn default_helper_alias(helper: RuntimeHelper) -> &'static str {
-    match helper {
-        // Core helpers
-        RuntimeHelper::Fragment => "_Fragment",
-        RuntimeHelper::Teleport => "_Teleport",
-        RuntimeHelper::Suspense => "_Suspense",
-        RuntimeHelper::KeepAlive => "_KeepAlive",
-        RuntimeHelper::BaseTransition => "_BaseTransition",
-        RuntimeHelper::Transition => "_Transition",
-        RuntimeHelper::TransitionGroup => "_TransitionGroup",
-        RuntimeHelper::OpenBlock => "_openBlock",
-        RuntimeHelper::CreateBlock => "_createBlock",
-        RuntimeHelper::CreateElementBlock => "_createElementBlock",
-        RuntimeHelper::CreateVNode => "_createVNode",
-        RuntimeHelper::CreateElementVNode => "_createElementVNode",
-        RuntimeHelper::CreateComment => "_createCommentVNode",
-        RuntimeHelper::CreateText => "_createTextVNode",
-        RuntimeHelper::CreateStatic => "_createStaticVNode",
-        RuntimeHelper::ResolveComponent => "_resolveComponent",
-        RuntimeHelper::ResolveDynamicComponent => "_resolveDynamicComponent",
-        RuntimeHelper::ResolveDirective => "_resolveDirective",
-        RuntimeHelper::ResolveFilter => "_resolveFilter",
-        RuntimeHelper::WithDirectives => "_withDirectives",
-        RuntimeHelper::VShow => "_vShow",
-        RuntimeHelper::VModelText => "_vModelText",
-        RuntimeHelper::VModelCheckbox => "_vModelCheckbox",
-        RuntimeHelper::VModelRadio => "_vModelRadio",
-        RuntimeHelper::VModelSelect => "_vModelSelect",
-        RuntimeHelper::VModelDynamic => "_vModelDynamic",
-        RuntimeHelper::RenderList => "_renderList",
-        RuntimeHelper::RenderSlot => "_renderSlot",
-        RuntimeHelper::CreateSlots => "_createSlots",
-        RuntimeHelper::ToDisplayString => "_toDisplayString",
-        RuntimeHelper::MergeProps => "_mergeProps",
-        RuntimeHelper::NormalizeClass => "_normalizeClass",
-        RuntimeHelper::NormalizeStyle => "_normalizeStyle",
-        RuntimeHelper::NormalizeProps => "_normalizeProps",
-        RuntimeHelper::GuardReactiveProps => "_guardReactiveProps",
-        RuntimeHelper::ToHandlers => "_toHandlers",
-        RuntimeHelper::Camelize => "_camelize",
-        RuntimeHelper::Capitalize => "_capitalize",
-        RuntimeHelper::ToHandlerKey => "_toHandlerKey",
-        RuntimeHelper::SetBlockTracking => "_setBlockTracking",
-        RuntimeHelper::PushScopeId => "_pushScopeId",
-        RuntimeHelper::PopScopeId => "_popScopeId",
-        RuntimeHelper::WithCtx => "_withCtx",
-        RuntimeHelper::Unref => "_unref",
-        RuntimeHelper::IsRef => "_isRef",
-        RuntimeHelper::WithMemo => "_withMemo",
-        RuntimeHelper::IsMemoSame => "_isMemoSame",
-        RuntimeHelper::WithModifiers => "_withModifiers",
-        RuntimeHelper::WithKeys => "_withKeys",
+// One typed registry drives both canonical emission and collision checks.
+// The generated match stays exhaustive when RuntimeHelper gains a variant.
+macro_rules! define_helper_aliases {
+    ($($helper:ident => $alias:literal,)*) => {
+        /// Default helper alias function.
+        pub fn default_helper_alias(helper: RuntimeHelper) -> &'static str {
+            match helper { $(RuntimeHelper::$helper => $alias,)* }
+        }
 
-        // SSR helpers
-        RuntimeHelper::SsrInterpolate => "_ssrInterpolate",
-        RuntimeHelper::SsrRenderVNode => "_ssrRenderVNode",
-        RuntimeHelper::SsrRenderComponent => "_ssrRenderComponent",
-        RuntimeHelper::SsrRenderSlot => "_ssrRenderSlot",
-        RuntimeHelper::SsrRenderSlotInner => "_ssrRenderSlotInner",
-        RuntimeHelper::SsrRenderAttrs => "_ssrRenderAttrs",
-        RuntimeHelper::SsrRenderAttr => "_ssrRenderAttr",
-        RuntimeHelper::SsrRenderDynamicAttr => "_ssrRenderDynamicAttr",
-        RuntimeHelper::SsrIncludeBooleanAttr => "_ssrIncludeBooleanAttr",
-        RuntimeHelper::SsrRenderClass => "_ssrRenderClass",
-        RuntimeHelper::SsrRenderStyle => "_ssrRenderStyle",
-        RuntimeHelper::SsrRenderDynamicModel => "_ssrRenderDynamicModel",
-        RuntimeHelper::SsrGetDynamicModelProps => "_ssrGetDynamicModelProps",
-        RuntimeHelper::SsrRenderList => "_ssrRenderList",
-        RuntimeHelper::SsrLooseEqual => "_ssrLooseEqual",
-        RuntimeHelper::SsrLooseContain => "_ssrLooseContain",
-        RuntimeHelper::SsrGetDirectiveProps => "_ssrGetDirectiveProps",
-        RuntimeHelper::SsrRenderTeleport => "_ssrRenderTeleport",
-        RuntimeHelper::SsrRenderSuspense => "_ssrRenderSuspense",
-    }
+        /// Whether a binding would shadow a canonical runtime helper alias.
+        /// This is a spelling predicate, not a source-ownership or hygiene proof.
+        pub fn is_runtime_helper_alias(name: &str) -> bool {
+            matches!(name, $($alias)|*)
+        }
+    };
 }
 
-// Re-export from S0 for convenience.
-pub use vize_s0::{String, camelize, capitalize};
+define_helper_aliases! {
+    // Core helpers
+    Fragment => "_Fragment",
+    Teleport => "_Teleport",
+    Suspense => "_Suspense",
+    KeepAlive => "_KeepAlive",
+    BaseTransition => "_BaseTransition",
+    Transition => "_Transition",
+    TransitionGroup => "_TransitionGroup",
+    OpenBlock => "_openBlock",
+    CreateBlock => "_createBlock",
+    CreateElementBlock => "_createElementBlock",
+    CreateVNode => "_createVNode",
+    CreateElementVNode => "_createElementVNode",
+    CreateComment => "_createCommentVNode",
+    CreateText => "_createTextVNode",
+    CreateStatic => "_createStaticVNode",
+    ResolveComponent => "_resolveComponent",
+    ResolveDynamicComponent => "_resolveDynamicComponent",
+    ResolveDirective => "_resolveDirective",
+    ResolveFilter => "_resolveFilter",
+    WithDirectives => "_withDirectives",
+    VShow => "_vShow",
+    VModelText => "_vModelText",
+    VModelCheckbox => "_vModelCheckbox",
+    VModelRadio => "_vModelRadio",
+    VModelSelect => "_vModelSelect",
+    VModelDynamic => "_vModelDynamic",
+    RenderList => "_renderList",
+    RenderSlot => "_renderSlot",
+    CreateSlots => "_createSlots",
+    ToDisplayString => "_toDisplayString",
+    MergeProps => "_mergeProps",
+    NormalizeClass => "_normalizeClass",
+    NormalizeStyle => "_normalizeStyle",
+    NormalizeProps => "_normalizeProps",
+    GuardReactiveProps => "_guardReactiveProps",
+    ToHandlers => "_toHandlers",
+    Camelize => "_camelize",
+    Capitalize => "_capitalize",
+    ToHandlerKey => "_toHandlerKey",
+    SetBlockTracking => "_setBlockTracking",
+    PushScopeId => "_pushScopeId",
+    PopScopeId => "_popScopeId",
+    WithCtx => "_withCtx",
+    Unref => "_unref",
+    IsRef => "_isRef",
+    WithMemo => "_withMemo",
+    IsMemoSame => "_isMemoSame",
+    WithModifiers => "_withModifiers",
+    WithKeys => "_withKeys",
+
+    // SSR helpers
+    SsrInterpolate => "_ssrInterpolate",
+    SsrRenderVNode => "_ssrRenderVNode",
+    SsrRenderComponent => "_ssrRenderComponent",
+    SsrRenderSlot => "_ssrRenderSlot",
+    SsrRenderSlotInner => "_ssrRenderSlotInner",
+    SsrRenderAttrs => "_ssrRenderAttrs",
+    SsrRenderAttr => "_ssrRenderAttr",
+    SsrRenderDynamicAttr => "_ssrRenderDynamicAttr",
+    SsrIncludeBooleanAttr => "_ssrIncludeBooleanAttr",
+    SsrRenderClass => "_ssrRenderClass",
+    SsrRenderStyle => "_ssrRenderStyle",
+    SsrRenderDynamicModel => "_ssrRenderDynamicModel",
+    SsrGetDynamicModelProps => "_ssrGetDynamicModelProps",
+    SsrRenderList => "_ssrRenderList",
+    SsrLooseEqual => "_ssrLooseEqual",
+    SsrLooseContain => "_ssrLooseContain",
+    SsrGetDirectiveProps => "_ssrGetDirectiveProps",
+    SsrRenderTeleport => "_ssrRenderTeleport",
+    SsrRenderSuspense => "_ssrRenderSuspense",
+}
+
+// Re-export from L0 for convenience.
+pub use vize_l0::{String, camelize, capitalize};
 
 /// Capitalize first letter of a string (alias for capitalize)
 #[inline]
@@ -206,14 +225,15 @@ pub fn is_builtin_component(name: &str) -> Option<RuntimeHelper> {
 }
 
 #[cfg(test)]
+#[expect(clippy::disallowed_macros, reason = "insta and fixtures use format!")]
 mod escape_tests {
     use super::escape_js_string;
 
     /// Reference implementation of the JS-string escape that always runs the
     /// full char-by-char pass (no fast path). `escape_js_string`'s fast path
     /// must reproduce this exactly for every input.
-    fn reference_escape(s: &str) -> String {
-        let mut out = String::new();
+    fn reference_escape(s: &str) -> vize_l0::String {
+        let mut out = vize_l0::String::default();
         for c in s.chars() {
             match c {
                 '\\' => out.push_str("\\\\"),

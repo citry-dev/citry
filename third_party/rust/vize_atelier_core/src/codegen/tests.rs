@@ -1,9 +1,12 @@
 //! Snapshot and assertion tests for codegen.
 
+mod root_fragment;
+mod source_map_identity;
+
 use crate::compile;
 
-fn result_output(result: &super::CodegenResult) -> vize_s0::String {
-    let mut output = vize_s0::String::with_capacity(result.preamble.len() + result.code.len() + 1);
+fn result_output(result: &super::CodegenResult) -> vize_l0::String {
+    let mut output = vize_l0::String::with_capacity(result.preamble.len() + result.code.len() + 1);
     output.push_str(&result.preamble);
     output.push('\n');
     output.push_str(&result.code);
@@ -25,7 +28,6 @@ fn test_codegen_simple_element() {
 
 #[test]
 fn test_codegen_interpolation() {
-    // When prefix_identifiers is false (default), expressions are not prefixed with _ctx.
     let result = compile!("<div>{{ msg }}</div>");
     assert_codegen_snapshot!(result);
 }
@@ -44,9 +46,9 @@ fn test_codegen_component() {
 
 #[test]
 fn test_codegen_component_name_with_colon_uses_valid_identifier() {
-    let allocator = vize_s0::Allocator::new();
+    let allocator = vize_l0::Allocator::new();
     let parser_opts = crate::ParserOptions {
-        is_native_tag: Some(vize_s0::is_native_tag),
+        is_native_tag: Some(vize_l0::is_platform_tag),
         ..Default::default()
     };
     let (mut root, errors) = crate::parse_with_options(
@@ -90,17 +92,46 @@ fn test_codegen_self_component_resolve_marks_maybe_self_reference() {
 }
 
 #[test]
+fn test_codegen_self_component_normalizes_file_name_spelling() {
+    for (component, component_name) in [
+        ("TreeItem", "tree-item"),
+        ("TreeItem", "treeItem"),
+        ("VaConfig", "va-config"),
+        ("Play", "play"),
+        ("Perms", "perms"),
+    ] {
+        let source = format!("<{component} />");
+        let result = compile!(
+            &source,
+            super::CodegenOptions {
+                component_name: Some(component_name.into()),
+                ..Default::default()
+            }
+        );
+        let output = result_output(&result);
+
+        let expected =
+            format!("const _component_{component} = _resolveComponent(\"{component}\", true)");
+        assert_eq!(
+            output.matches(&expected).count(),
+            1,
+            "{component}/{component_name}: legacy self-reference must normalize the file stem:\n{output}"
+        );
+    }
+}
+
+#[test]
 fn test_codegen_inline_setup_ref_component_prop_uses_value() {
-    let allocator = vize_s0::Allocator::new();
+    let allocator = vize_l0::Allocator::new();
     let (mut root, errors) = crate::parse(&allocator, r#"<Child :initialText="initialText" />"#);
     assert!(errors.is_empty(), "Parse errors: {:?}", errors);
 
-    let mut bindings = vize_s0::FxHashMap::default();
+    let mut bindings = vize_l0::FxHashMap::default();
     bindings.insert("Child".into(), crate::BindingType::SetupConst);
     bindings.insert("initialText".into(), crate::BindingType::SetupRef);
     let binding_metadata = crate::BindingMetadata {
         bindings,
-        props_aliases: vize_s0::FxHashMap::default(),
+        props_aliases: vize_l0::FxHashMap::default(),
         is_script_setup: true,
     };
 
@@ -149,6 +180,20 @@ fn test_root_only_directive_comment_compiles_to_null() {
 }
 
 #[test]
+fn root_siblings_keep_a_same_line_space() {
+    let result = compile!("<span>a</span> <span>b</span>");
+    let output = result_output(&result);
+    assert!(output.contains("_createTextVNode()"), "{output}");
+}
+
+#[test]
+fn root_siblings_drop_indentation_newlines() {
+    let result = compile!("<span>a</span>\n  <span>b</span>");
+    let output = result_output(&result);
+    assert!(!output.contains("_createTextVNode()"), "{output}");
+}
+
+#[test]
 fn test_codegen_pascal_case_dynamic_component() {
     let result = compile!(r#"<Component :is="current" :active-class="klass" />"#);
 
@@ -189,7 +234,7 @@ fn test_codegen_duplicate_attribute_keeps_first_occurrence() {
     // diagnostic is classified as recoverable so downstream
     // continues. The compile macro bails on parse errors, so this
     // test drives the lane by hand.
-    let allocator = vize_s0::Allocator::new();
+    let allocator = vize_l0::Allocator::new();
     let (mut root, errors) = crate::parser::parse(&allocator, r#"<div id="a" id="b">x</div>"#);
     assert!(
         errors
@@ -458,11 +503,27 @@ fn test_codegen_conditional_named_slot_preserves_implicit_default_slot() {
 }
 
 #[test]
+fn comment_only_child_creates_a_default_slot_in_development() {
+    let result = compile!("<Card><!-- body comes later --></Card>");
+    let output = result_output(&result);
+    assert!(output.contains("default: _withCtx(() => ["), "{output}");
+    assert!(output.contains("_createCommentVNode"), "{output}");
+}
+
+#[test]
+fn comment_next_to_named_slot_does_not_create_a_default_slot() {
+    let result = compile!("<Card><!-- body comes later --><template #footer>ok</template></Card>");
+    let output = result_output(&result);
+    assert!(output.contains("footer: _withCtx(() => ["), "{output}");
+    assert!(!output.contains("default: _withCtx(() => ["), "{output}");
+}
+
+#[test]
 fn test_codegen_looped_slot_key_and_index_aliases_stay_local_in_dynamic_args() {
     use crate::lane::transform;
     use crate::options::{CodegenOptions, TransformOptions};
     use crate::parser::parse;
-    use vize_s0::Allocator;
+    use vize_l0::Allocator;
 
     let allocator = Allocator::new();
     let (mut root, _) = parse(
@@ -621,7 +682,7 @@ fn test_codegen_v_for_aliases_without_parentheses_stay_local() {
     use crate::lane::transform;
     use crate::options::{CodegenOptions, TransformOptions};
     use crate::parser::parse;
-    use vize_s0::Allocator;
+    use vize_l0::Allocator;
 
     let allocator = Allocator::new();
     let (mut root, _) = parse(
@@ -669,7 +730,7 @@ fn test_codegen_v_for_scope_handlers_are_not_cached() {
     use crate::lane::transform;
     use crate::options::{CodegenOptions, TransformOptions};
     use crate::parser::parse;
-    use vize_s0::Allocator;
+    use vize_l0::Allocator;
 
     let allocator = Allocator::new();
     let (mut root, _) = parse(
@@ -704,7 +765,7 @@ fn test_codegen_merged_v_on_handlers_are_cached() {
     use crate::lane::transform;
     use crate::options::{CodegenOptions, TransformOptions};
     use crate::parser::parse;
-    use vize_s0::Allocator;
+    use vize_l0::Allocator;
 
     let allocator = Allocator::new();
     let (mut root, _) = parse(
@@ -841,7 +902,7 @@ fn test_codegen_scoped_slot_params_stay_local_in_handlers() {
     use crate::lane::transform;
     use crate::options::{CodegenOptions, TransformOptions};
     use crate::parser::parse;
-    use vize_s0::Allocator;
+    use vize_l0::Allocator;
 
     let allocator = Allocator::new();
     let (mut root, _) = parse(
@@ -907,8 +968,8 @@ fn test_codegen_escape_multiline_style_attribute() {
     assert_codegen_snapshot!(result);
 }
 
-fn compile_prefixed(source: &str) -> vize_s0::String {
-    let allocator = vize_s0::Allocator::new();
+fn compile_prefixed(source: &str) -> vize_l0::String {
+    let allocator = vize_l0::Allocator::new();
     let (mut root, errors) = crate::parse(&allocator, source);
     assert!(errors.is_empty(), "Parse errors: {:?}", errors);
     crate::lane::transform(
@@ -1010,12 +1071,14 @@ fn test_codegen_v1_triple_mustache_is_raw_unescaped() {
     use crate::lane::transform;
     use crate::options::{CodegenOptions, ParserOptions, TransformOptions};
     use crate::parser::parse_with_options;
-    use vize_s0::Allocator;
-    use vize_s0::config::VueVersion;
+    use vize_l0::Allocator;
+    use vize_l0::config::VueVersion;
 
     let allocator = Allocator::new();
-    let mut options = ParserOptions::default();
-    options.dialect = VueVersion::V1;
+    let options = ParserOptions {
+        dialect: VueVersion::V1,
+        ..Default::default()
+    };
     let (mut root, errors) = parse_with_options(&allocator, "<div>{{{ rawHtml }}}</div>", options);
     assert!(errors.is_empty(), "Parse errors: {errors:?}");
 
@@ -1063,12 +1126,12 @@ fn test_codegen_triple_mustache_escaped_under_default_dialect() {
 /// source line/column it points back to, plus the optional `names`-array index
 /// when the segment carried a 5th VLQ field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct DecodedSegment {
-    generated_line: u32,
-    generated_column: u32,
-    source_line: u32,
-    source_column: u32,
-    name: Option<u32>,
+pub(super) struct DecodedSegment {
+    pub(super) generated_line: u32,
+    pub(super) generated_column: u32,
+    pub(super) source_line: u32,
+    pub(super) source_column: u32,
+    pub(super) name: Option<u32>,
 }
 
 const VLQ_CHARS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -1098,7 +1161,7 @@ fn decode_one_vlq(bytes: &[u8]) -> (i64, usize) {
 }
 
 /// Decode a full v3 `mappings` string into absolute decoded segments.
-fn decode_mappings(mappings: &str) -> Vec<DecodedSegment> {
+pub(super) fn decode_mappings(mappings: &str) -> Vec<DecodedSegment> {
     let mut out = Vec::new();
     // Source index/line/column and the name index accumulate across the whole
     // document; generated column resets at each generated line (each `;`). The
@@ -1141,8 +1204,8 @@ fn decode_mappings(mappings: &str) -> Vec<DecodedSegment> {
 
 /// Compile a template with `prefix_identifiers` so dynamic expressions surface
 /// as `_ctx.<name>` in the output (the interesting mapping case).
-fn compile_with_map(src: &str, filename: &str) -> super::CodegenResult {
-    let allocator = vize_s0::Allocator::new();
+pub(super) fn compile_with_map(src: &str, filename: &str) -> super::CodegenResult {
+    let allocator = vize_l0::Allocator::new();
     let (mut root, errors) = crate::parser::parse(&allocator, src);
     assert!(errors.is_empty(), "Parse errors: {:?}", errors);
     crate::lane::transform(
@@ -1168,14 +1231,12 @@ fn compile_with_map(src: &str, filename: &str) -> super::CodegenResult {
 /// Find the 0-indexed (line, column) of the first byte of `needle` in `code`,
 /// counting columns in UTF-16 code units to match the source-map convention.
 fn generated_position_of(code: &str, needle: &str) -> (u32, u32) {
-    let byte_idx = code.find(needle).expect("needle present in generated code");
-    let prefix = &code[..byte_idx];
+    let (prefix, _) = code
+        .split_once(needle)
+        .expect("needle present in generated code");
     let line = prefix.bytes().filter(|&b| b == b'\n').count() as u32;
-    let line_start = prefix.rfind('\n').map(|i| i + 1).unwrap_or(0);
-    let column = code[line_start..byte_idx]
-        .chars()
-        .map(|c| c.len_utf16() as u32)
-        .sum();
+    let last_line = prefix.rsplit('\n').next().unwrap_or(prefix);
+    let column = last_line.chars().map(|c| c.len_utf16() as u32).sum();
     (line, column)
 }
 
@@ -1226,17 +1287,17 @@ fn source_map_maps_known_expression_and_tag_positions() {
         "expression should map back to `msg` in the template"
     );
 
-    // The `<div>` tag name is at line 0, column 0; generated as `"div"`.
+    // The `div` tag name is at line 0, column 1 (after `<`); generated as `"div"`.
     let (tag_line, tag_col) = generated_position_of(&result.code, "\"div\"");
-    // The anchor points at the tag name itself (just inside the opening quote).
+    // Byte-exact (TS-31): the generated tag name maps to the authored tag name.
     let tag_seg = segments
         .iter()
         .find(|s| s.generated_line == tag_line && s.generated_column == tag_col + 1)
         .expect("a segment should anchor the generated tag-name string");
     assert_eq!(
         (tag_seg.source_line, tag_seg.source_column),
-        (0, 0),
-        "element tag should map back to the `<div>` open tag"
+        (0, 1),
+        "element tag should map back to the authored `div` tag name"
     );
 }
 
@@ -1248,7 +1309,7 @@ fn source_map_does_not_alter_generated_code() {
 
     let with_map = compile_with_map(src, "Foo.vue");
 
-    let allocator = vize_s0::Allocator::new();
+    let allocator = vize_l0::Allocator::new();
     let (mut root, errors) = crate::parser::parse(&allocator, src);
     assert!(errors.is_empty(), "Parse errors: {:?}", errors);
     crate::lane::transform(
@@ -1446,48 +1507,4 @@ fn source_map_names_array_deduplicates_repeated_symbols() {
         id_count, 1,
         "`id` should appear exactly once in `names` even across two elements"
     );
-}
-
-#[test]
-fn source_map_static_attr_and_text_do_not_alter_generated_code() {
-    // The additive invariant extended to the new anchor kinds: a template that
-    // exercises static attributes, a dynamic prop key, text, and a comment must
-    // still produce byte-identical `code`/`preamble` with source maps off.
-    let src = r#"<div id="app" :title="t"><!--c-->hello {{ x }}</div>"#;
-
-    let with_map = compile_with_map(src, "Foo.vue");
-
-    let allocator = vize_s0::Allocator::new();
-    let (mut root, errors) = crate::parser::parse(&allocator, src);
-    assert!(errors.is_empty(), "Parse errors: {:?}", errors);
-    crate::lane::transform(
-        &allocator,
-        &mut root,
-        crate::options::TransformOptions {
-            prefix_identifiers: true,
-            ..Default::default()
-        },
-        None,
-    );
-    let without_map = super::generate(
-        &root,
-        crate::options::CodegenOptions {
-            prefix_identifiers: true,
-            source_map: false,
-            filename: "Foo.vue".into(),
-            ..Default::default()
-        },
-    );
-
-    assert_eq!(
-        with_map.code.as_str(),
-        without_map.code.as_str(),
-        "generated code must be byte-identical regardless of source_map flag"
-    );
-    assert_eq!(
-        with_map.preamble.as_str(),
-        without_map.preamble.as_str(),
-        "preamble must be byte-identical regardless of source_map flag"
-    );
-    assert!(without_map.map.is_none());
 }

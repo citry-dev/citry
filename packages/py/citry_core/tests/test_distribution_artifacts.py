@@ -102,7 +102,7 @@ def test_expected_release_inventory_is_closed_and_includes_the_browser_wheel() -
 def test_pyodide_build_config_owns_the_exact_wheel_name() -> None:
     config = load_build_config()
 
-    assert config["rust"] == "1.97.0"
+    assert config["rust"] == "1.100.0"
     assert expected_wheel_name("1.7.0", config) == ("citry_core-1.7.0-cp314-cp314-pyemscripten_2026_0_wasm32.whl")
 
 
@@ -183,15 +183,19 @@ def test_patched_crate_inventory_closes_source_and_attribution() -> None:
     assert "third_party/rust/vize_atelier_core/LICENSE" in inventory
     assert "third_party/rust/vize_atelier_core/README.citry.md" in inventory
     assert "third_party/rust/vize_atelier_core/src/codegen/v_for/generate.rs" in inventory
-    assert "third_party/rust/vize_s1_to_s2/Cargo.toml" in inventory
-    assert "third_party/rust/vize_s1_to_s2/LICENSE" in inventory
-    assert "third_party/rust/vize_s1_to_s2/README.citry.md" in inventory
-    assert "third_party/rust/vize_s1_to_s2/src/emit/directive.rs" in inventory
+    for crate in ("vize_armature", "vize_atelier_dom", "vize_l1_to_l2", "vize_l4"):
+        assert f"third_party/rust/{crate}/Cargo.toml" in inventory
+        assert f"third_party/rust/{crate}/LICENSE" in inventory
+        assert f"third_party/rust/{crate}/README.citry.md" in inventory
+    assert "third_party/rust/vize_l4/src/targets/dom/artifact/directive.rs" in inventory
     assert all(
         name.startswith(
             (
+                "third_party/rust/vize_armature/",
                 "third_party/rust/vize_atelier_core/",
-                "third_party/rust/vize_s1_to_s2/",
+                "third_party/rust/vize_atelier_dom/",
+                "third_party/rust/vize_l1_to_l2/",
+                "third_party/rust/vize_l4/",
             )
         )
         for name in inventory
@@ -232,8 +236,9 @@ def test_pyproject_declares_attribution_and_tracks_patch_build_inputs() -> None:
     cache_files = {entry["file"] for entry in manifest["tool"]["uv"]["cache-keys"]}
     assert "../../../third_party/rust/vize_atelier_core/**/*.rs" in cache_files
     assert "../../../third_party/rust/vize_atelier_core/Cargo.toml" in cache_files
-    assert "../../../third_party/rust/vize_s1_to_s2/**/*.rs" in cache_files
-    assert "../../../third_party/rust/vize_s1_to_s2/Cargo.toml" in cache_files
+    for crate in ("vize_armature", "vize_atelier_dom", "vize_l1_to_l2", "vize_l4"):
+        assert f"../../../third_party/rust/{crate}/**/*.rs" in cache_files
+        assert f"../../../third_party/rust/{crate}/Cargo.toml" in cache_files
 
 
 def test_wheel_verifier_rejects_a_recorded_installer_script(tmp_path: Path) -> None:
@@ -555,7 +560,7 @@ def test_sdist_smoke_rebuild_gets_the_hashed_build_pins(monkeypatch: pytest.Monk
     monkeypatch.setattr(distribution_verifier, "verify_wheel", lambda *args, **kwargs: {})  # noqa: ARG005
     monkeypatch.setattr(distribution_verifier, "smoke_wheel", lambda *args, **kwargs: {})  # noqa: ARG005
     monkeypatch.setattr(distribution_verifier, "_run", fake_run)
-    report = distribution_verifier.smoke_sdist(Path("citry_core.tar.gz"), rust_toolchain="1.97.0")
+    report = distribution_verifier.smoke_sdist(Path("citry_core.tar.gz"), rust_toolchain="1.100.0")
     assert report["sdist"] == "citry_core.tar.gz"
 
 

@@ -2,19 +2,23 @@
 
 use crate::steps::v_slot::{collect_slots, get_slot_name, has_v_slot, is_dynamic_slot};
 use crate::{ElementNode, ExpressionNode, PropNode, RuntimeHelper, TemplateChildNode};
-use vize_s0::String;
 
 use super::super::context::CodegenContext;
+
+mod children;
+mod slot_params;
+
+pub(super) use children::{generate_slot_children, generate_slot_children_where};
+
 use super::super::expression::generate_expression;
 use super::super::helpers::{escape_js_string, is_valid_js_identifier};
-use super::super::node::generate_node;
 use super::create_slots::generate_create_slots;
 use super::detect::{
     has_conditional_or_loop_slots, has_forwarded_slot_outlet, slots_are_only_forwarded,
-    slots_spread,
+    slots_reference_current_scope, slots_spread,
 };
 use super::name::{component_root_slot, emit_slot_property_name};
-use super::params::{extract_slot_params, get_slot_props, prefix_slot_defaults};
+use super::params::slot_parameters;
 
 /// Generate slots object for component
 ///
@@ -61,9 +65,11 @@ pub fn generate_slots(ctx: &mut CodegenContext, el: &ElementNode<'_>) {
     let collected_slots = collect_slots(el, &ctx.source);
     let has_forwarded_slots = has_forwarded_slot_outlet(el);
     let forwarded_slots_are_dynamic = has_forwarded_slots && ctx.has_slot_params();
-    let has_dynamic_slots = ctx.in_v_for
+    let has_dynamic_slots = ctx.untracked_children
+        || (ctx.in_v_for || ctx.in_match_scope)
         || root_slot.is_some_and(is_dynamic_slot)
         || collected_slots.iter().any(|s| s.is_dynamic)
+        || slots_reference_current_scope(ctx, el)
         || forwarded_slots_are_dynamic;
     let has_conditional_slots = has_conditional_or_loop_slots(el);
 
@@ -83,16 +89,14 @@ pub fn generate_slots(ctx: &mut CodegenContext, el: &ElementNode<'_>) {
         let is_dynamic = is_dynamic_slot(slot_dir);
         emit_slot_property_name(ctx, slot_dir, &slot_name, is_dynamic);
         ctx.push(": ");
-        ctx.use_helper(RuntimeHelper::WithCtx);
-        ctx.push(ctx.helper(RuntimeHelper::WithCtx));
+        ctx.push_slot_function(el.loc.span.start);
         ctx.push("(");
         // Slot props (scoped slot params) - use raw source with default value prefix
-        let params = if let Some(props_str) = get_slot_props(slot_dir, &ctx.source) {
-            let processed = prefix_slot_defaults(&props_str);
+        let params = if let Some((processed, params)) = slot_parameters(slot_dir, ctx) {
             ctx.push("(");
             ctx.push(&processed);
             ctx.push(")");
-            extract_slot_params(&props_str)
+            params
         } else {
             ctx.push("()");
             vec![]
@@ -156,10 +160,10 @@ pub fn generate_slots(ctx: &mut CodegenContext, el: &ElementNode<'_>) {
                         }
                         ctx.push("]");
                     } else if is_valid_js_identifier(&slot_name) {
-                        ctx.push(&slot_name);
+                        ctx.push_slot_name(&slot_name, slot_dir);
                     } else {
                         ctx.push("\"");
-                        ctx.push(&escape_js_string(&slot_name));
+                        ctx.push_slot_name(&escape_js_string(&slot_name), slot_dir);
                         ctx.push("\"");
                     }
 
@@ -168,17 +172,15 @@ pub fn generate_slots(ctx: &mut CodegenContext, el: &ElementNode<'_>) {
                     }
 
                     ctx.push(": ");
-                    ctx.use_helper(RuntimeHelper::WithCtx);
-                    ctx.push(ctx.helper(RuntimeHelper::WithCtx));
+                    ctx.push_slot_function(template_el.loc.span.start);
                     ctx.push("(");
 
                     // Slot props - use raw source with default value prefix
-                    let params = if let Some(props_str) = get_slot_props(slot_dir, &ctx.source) {
-                        let processed = prefix_slot_defaults(&props_str);
+                    let params = if let Some((processed, params)) = slot_parameters(slot_dir, ctx) {
                         ctx.push("(");
                         ctx.push(&processed);
                         ctx.push(")");
-                        extract_slot_params(&props_str)
+                        params
                     } else {
                         ctx.push("()");
                         vec![]
@@ -200,20 +202,15 @@ pub fn generate_slots(ctx: &mut CodegenContext, el: &ElementNode<'_>) {
             }
         }
 
-        // Generate default slot for non-template children
+        let has_slot_template = super::detect::has_authored_slot_template(el);
         let default_children: Vec<_> = el
             .children
             .iter()
-            .filter(|child| {
-                if let TemplateChildNode::Element(template_el) = child {
-                    !(template_el.tag == "template" && has_v_slot(template_el))
-                } else {
-                    true
-                }
-            })
+            .filter(|child| super::detect::child_is_implicit_default(child, has_slot_template))
             .collect();
-
-        if !default_children.is_empty() && !has_generated_default {
+        let has_default_content = !has_slot_template
+            || super::detect::slot_children_have_meaningful_content(&default_children);
+        if !default_children.is_empty() && !has_generated_default && has_default_content {
             if !first_slot {
                 ctx.push(",");
             }
@@ -223,13 +220,9 @@ pub fn generate_slots(ctx: &mut CodegenContext, el: &ElementNode<'_>) {
             ctx.push(ctx.helper(RuntimeHelper::WithCtx));
             ctx.push("(() => [");
             ctx.indent();
-            for (i, child) in default_children.iter().enumerate() {
-                if i > 0 {
-                    ctx.push(",");
-                }
-                ctx.newline();
-                generate_slot_child_node(ctx, child);
-            }
+            generate_slot_children_where(ctx, &el.children, |child| {
+                super::detect::child_is_implicit_default(child, has_slot_template)
+            });
             ctx.deindent();
             ctx.newline();
             ctx.push("])");
@@ -245,7 +238,7 @@ pub fn generate_slots(ctx: &mut CodegenContext, el: &ElementNode<'_>) {
         // only one that normalizes spread entries correctly.
         ctx.push("...");
         generate_expression(ctx, exp);
-    } else if has_forwarded_slots && !forwarded_slots_are_dynamic {
+    } else if has_forwarded_slots && !forwarded_slots_are_dynamic && !ctx.untracked_children {
         ctx.push("_: 3 /* FORWARDED */");
     } else if has_dynamic_slots {
         ctx.push("_: 2 /* DYNAMIC */");
@@ -256,162 +249,4 @@ pub fn generate_slots(ctx: &mut CodegenContext, el: &ElementNode<'_>) {
     ctx.deindent();
     ctx.newline();
     ctx.push("}");
-}
-
-/// Generate children for a slot
-pub(super) fn generate_slot_children(ctx: &mut CodegenContext, children: &[TemplateChildNode<'_>]) {
-    // Check if all children are text/interpolation - if so, concatenate into single _createTextVNode
-    let all_text_or_interp = children.iter().all(|child| {
-        matches!(
-            child,
-            TemplateChildNode::Text(_) | TemplateChildNode::Interpolation(_)
-        )
-    });
-
-    if all_text_or_interp && !children.is_empty() {
-        ctx.newline();
-        ctx.use_helper(RuntimeHelper::CreateText);
-        ctx.push(ctx.helper(RuntimeHelper::CreateText));
-        ctx.push("(");
-
-        let has_interpolation = children
-            .iter()
-            .any(|c| matches!(c, TemplateChildNode::Interpolation(_)));
-
-        for (i, child) in children.iter().enumerate() {
-            if i > 0 {
-                ctx.push(" + ");
-            }
-            match child {
-                TemplateChildNode::Text(text) => {
-                    ctx.push("\"");
-                    ctx.push(&super::super::helpers::escape_js_string(text.content));
-                    ctx.push("\"");
-                }
-                TemplateChildNode::Interpolation(interp) => {
-                    // Vue 1.x raw-HTML `{{{ … }}}` renders unescaped.
-                    #[cfg(feature = "legacy")]
-                    let raw = interp.raw;
-                    #[cfg(not(feature = "legacy"))]
-                    let raw = false;
-                    if raw {
-                        generate_slot_expression(ctx, &interp.content);
-                    } else {
-                        ctx.use_helper(RuntimeHelper::ToDisplayString);
-                        ctx.push(ctx.helper(RuntimeHelper::ToDisplayString));
-                        ctx.push("(");
-                        generate_slot_expression(ctx, &interp.content);
-                        ctx.push(")");
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        if has_interpolation {
-            ctx.push(", 1 /* TEXT */)");
-        } else {
-            ctx.push(")");
-        }
-    } else {
-        for (i, child) in children.iter().enumerate() {
-            if i > 0 {
-                ctx.push(",");
-            }
-            ctx.newline();
-            generate_slot_child_node(ctx, child);
-        }
-    }
-}
-
-/// Generate a single child node for slot content
-pub(super) fn generate_slot_child_node(ctx: &mut CodegenContext, child: &TemplateChildNode<'_>) {
-    match child {
-        TemplateChildNode::Text(text) => {
-            ctx.use_helper(RuntimeHelper::CreateText);
-            ctx.push(ctx.helper(RuntimeHelper::CreateText));
-            ctx.push("(\"");
-            ctx.push(&super::super::helpers::escape_js_string(text.content));
-            ctx.push("\")");
-        }
-        TemplateChildNode::Interpolation(interp) => {
-            ctx.use_helper(RuntimeHelper::CreateText);
-            ctx.push(ctx.helper(RuntimeHelper::CreateText));
-            ctx.push("(");
-            // Vue 1.x raw-HTML `{{{ … }}}` renders unescaped.
-            #[cfg(feature = "legacy")]
-            let raw = interp.raw;
-            #[cfg(not(feature = "legacy"))]
-            let raw = false;
-            if raw {
-                // Generate expression, stripping _ctx. prefix for slot params
-                generate_slot_expression(ctx, &interp.content);
-            } else {
-                ctx.use_helper(RuntimeHelper::ToDisplayString);
-                ctx.push(ctx.helper(RuntimeHelper::ToDisplayString));
-                ctx.push("(");
-                // Generate expression, stripping _ctx. prefix for slot params
-                generate_slot_expression(ctx, &interp.content);
-                ctx.push(")");
-            }
-            ctx.push(", 1 /* TEXT */)");
-        }
-        _ => {
-            generate_node(ctx, child);
-        }
-    }
-}
-
-/// Generate expression for slot content, stripping _ctx. prefix for slot parameters
-fn generate_slot_expression(ctx: &mut CodegenContext, expr: &ExpressionNode<'_>) {
-    match expr {
-        ExpressionNode::Simple(exp) => {
-            if exp.is_static {
-                ctx.push("\"");
-                ctx.push(exp.content);
-                ctx.push("\"");
-            } else {
-                // Strip _ctx. prefix for slot parameters
-                let content = strip_ctx_prefix_for_slot_params(ctx, exp.content);
-                ctx.push(&content);
-            }
-        }
-        ExpressionNode::Compound(comp) => {
-            for child in comp.children.iter() {
-                match child {
-                    crate::CompoundExpressionChild::Simple(exp) => {
-                        if exp.is_static {
-                            ctx.push("\"");
-                            ctx.push(exp.content);
-                            ctx.push("\"");
-                        } else {
-                            let content = strip_ctx_prefix_for_slot_params(ctx, exp.content);
-                            ctx.push(&content);
-                        }
-                    }
-                    crate::CompoundExpressionChild::String(s) => {
-                        ctx.push(s);
-                    }
-                    crate::CompoundExpressionChild::Symbol(helper) => {
-                        ctx.push(ctx.helper(*helper));
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-}
-
-/// Strip _ctx. prefix from identifiers that are slot parameters
-fn strip_ctx_prefix_for_slot_params(ctx: &CodegenContext, content: &str) -> String {
-    let mut result = String::new(content);
-    for param in &ctx.slot_params {
-        // Replace _ctx.paramName with paramName
-        let mut prefixed = String::with_capacity(5 + param.len());
-        prefixed.push_str("_ctx.");
-        prefixed.push_str(param);
-        let replaced = result.replace(prefixed.as_str(), param.as_str());
-        result = String::from(replaced);
-    }
-    result
 }

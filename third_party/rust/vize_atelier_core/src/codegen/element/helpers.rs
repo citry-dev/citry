@@ -6,7 +6,7 @@
 use crate::{
     DirectiveNode, ElementNode, ElementType, ExpressionNode, Namespace, PropNode, TemplateChildNode,
 };
-use vize_s0::{ensure_sufficient_stack, is_builtin_directive};
+use vize_l0::{ensure_sufficient_stack, is_builtin_directive};
 
 use super::super::{
     context::CodegenContext, node::generate_node, props::is_supported_directive,
@@ -119,14 +119,15 @@ pub(crate) fn is_is_prop(p: &PropNode<'_>) -> bool {
     }
 }
 
-/// Check if a tag is Vue's lowercase dynamic component special tag.
-pub(crate) fn is_dynamic_component_tag(tag: &str) -> bool {
-    tag == "component"
-}
-
 /// Check if an element should compile through resolveDynamicComponent().
-pub(crate) fn is_dynamic_component(el: &ElementNode<'_>) -> bool {
-    is_dynamic_component_tag(el.tag) || (el.tag == "Component" && el.props.iter().any(is_is_prop))
+pub(crate) fn is_dynamic_component(el: &ElementNode<'_>, source: &str) -> bool {
+    (el.tag == "component" || (el.tag == "Component" && el.props.iter().any(is_is_prop)))
+        && (vize_l0::general::is_authored_tag(source, el.loc.span, el.tag)
+            || el.props.iter().any(|prop| {
+                // JSX value tags retain the original name span for bind:is.
+                // A cast's real attributes begin after that opening name.
+                is_is_prop(prop) && prop.loc().span.start == el.loc.span.start.saturating_add(1)
+            }))
 }
 
 /// Check if a single prop is renderable (not v-show or unsupported directive)
@@ -160,11 +161,12 @@ pub(crate) fn has_dynamic_key_binding(el: &ElementNode<'_>) -> bool {
 }
 
 /// Check whether a native element needs its own block to enter or leave an
-/// SVG/MathML namespace boundary. Descendants already inside the same
-/// namespace can stay as inline VNodes, matching Vue's DOM compiler output.
+/// SVG/MathML namespace boundary. A namespace change in a direct child also
+/// promotes the parent. An authored conditional `<template>` owns its branch
+/// block, so its descendants do not promote the wrapper around the template.
 pub(crate) fn crosses_namespace_boundary(ctx: &CodegenContext, el: &ElementNode<'_>) -> bool {
     el.tag_type == ElementType::Element
-        && (el.ns != ctx.parent_ns || children_cross_namespace_boundary(el.ns, &el.children))
+        && (el.ns != ctx.parent_ns || children_cross_namespace_boundary(ctx, el.ns, &el.children))
 }
 
 pub(crate) fn child_namespace(el: &ElementNode<'_>) -> Namespace {
@@ -182,27 +184,38 @@ pub(crate) fn child_namespace(el: &ElementNode<'_>) -> Namespace {
     }
 }
 
-fn children_cross_namespace_boundary(ns: Namespace, children: &[TemplateChildNode<'_>]) -> bool {
+fn children_cross_namespace_boundary(
+    ctx: &CodegenContext,
+    ns: Namespace,
+    children: &[TemplateChildNode<'_>],
+) -> bool {
     children
         .iter()
-        .any(|child| child_crosses_namespace_boundary(ns, child))
+        .any(|child| child_crosses_namespace_boundary(ctx, ns, child))
 }
 
-fn child_crosses_namespace_boundary(ns: Namespace, child: &TemplateChildNode<'_>) -> bool {
+fn child_crosses_namespace_boundary(
+    ctx: &CodegenContext,
+    ns: Namespace,
+    child: &TemplateChildNode<'_>,
+) -> bool {
     match child {
-        TemplateChildNode::Element(el) => match el.tag_type {
+        TemplateChildNode::Element(el) if !ctx.is_authored_call(el) => match el.tag_type {
             ElementType::Element => el.ns != ns,
             ElementType::Template => {
-                ensure_sufficient_stack(|| children_cross_namespace_boundary(ns, &el.children))
+                ensure_sufficient_stack(|| children_cross_namespace_boundary(ctx, ns, &el.children))
             }
             _ => false,
         },
         TemplateChildNode::If(if_node) => if_node.branches.iter().any(|branch| {
-            ensure_sufficient_stack(|| children_cross_namespace_boundary(ns, &branch.children))
+            !branch.is_template_if
+                && ensure_sufficient_stack(|| {
+                    children_cross_namespace_boundary(ctx, ns, &branch.children)
+                })
         }),
-        TemplateChildNode::For(for_node) => {
-            ensure_sufficient_stack(|| children_cross_namespace_boundary(ns, &for_node.children))
-        }
+        TemplateChildNode::For(for_node) => ensure_sufficient_stack(|| {
+            children_cross_namespace_boundary(ctx, ns, &for_node.children)
+        }),
         _ => false,
     }
 }
@@ -213,7 +226,7 @@ pub fn generate_root_node(ctx: &mut CodegenContext, node: &TemplateChildNode<'_>
     // without passing through `generate_node`, so the P2-12a walk probe counts
     // the visit here; the fallthrough arm is counted by `generate_node` itself.
     match node {
-        TemplateChildNode::Element(el) => {
+        TemplateChildNode::Element(el) if !ctx.is_authored_call(el) => {
             crate::walk_probe::record_visit(crate::walk_probe::WalkStage::Codegen);
             super::block::generate_element_block(ctx, el)
         }

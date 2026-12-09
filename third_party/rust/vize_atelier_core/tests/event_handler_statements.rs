@@ -15,7 +15,7 @@ use vize_atelier_core::{
     CodegenOptions, CodegenResult, CompilerError, ErrorCode, TransformOptions, generate, parse,
     transform,
 };
-use vize_s0::String;
+use vize_l0::String;
 
 struct Compiled {
     output: String,
@@ -31,7 +31,7 @@ fn result_output(result: &CodegenResult) -> String {
 }
 
 fn compile_with(source: &str, prefix_identifiers: bool, is_ts: bool) -> Compiled {
-    let allocator = vize_s0::Allocator::new();
+    let allocator = vize_l0::Allocator::new();
     let (mut root, parse_errors) = parse(&allocator, source);
     assert!(parse_errors.is_empty(), "Parse errors: {parse_errors:?}");
     let errors = transform(

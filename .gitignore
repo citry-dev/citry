@@ -86,6 +86,9 @@ site
 node_modules/
 !/packages/py/citry_lsp/citry_lsp/types/node_modules/
 !/packages/py/citry_lsp/citry_lsp/types/node_modules/**
+# Source files of the patched vize copy in a folder named `include`, which
+# the Python `include/` rule above would ignore.
+!/third_party/rust/vize_l1_to_l2/src/lower/pug/include/
 jspm_packages/
 
 # Mr Developer

@@ -13,7 +13,7 @@ resolver = "2"
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.97"
+rust-version = "1.100"
 authors = ["Juro Oravec <juro@citry.dev>"]
 license = "MIT"
 homepage = "https://citry.dev"
@@ -171,10 +171,12 @@ bstr = { version = "1.9.1" }
 datatest-stable = { version = "0.3.3" }
 insta = { version = "1.35.1" }
 serde_json = { version = "1.0.113" }
-vize_atelier_core = { path = "third_party/rust/vize_atelier_core", version = "=0.420.0" }
-vize_atelier_dom = "=0.420.0"
-vize_s1_to_s2 = { path = "third_party/rust/vize_s1_to_s2", version = "=0.420.0" }
-vize_s1 = "=0.420.0"
+vize_armature = { path = "third_party/rust/vize_armature", version = "=0.868.0" }
+vize_atelier_core = { path = "third_party/rust/vize_atelier_core", version = "=0.868.0" }
+vize_atelier_dom = { path = "third_party/rust/vize_atelier_dom", version = "=0.868.0" }
+vize_l1 = "=0.868.0"
+vize_l1_to_l2 = { path = "third_party/rust/vize_l1_to_l2", version = "=0.868.0" }
+vize_l4 = { path = "third_party/rust/vize_l4", version = "=0.868.0" }
 unicode-normalization = { version = "0.1.23" }
 hashbrown = { version = "0.17.0", default-features = false, features = ["inline-more"] }
 walkdir = { version = "2.3.2" }
@@ -213,5 +215,8 @@ unexpected_cfgs = { level = "warn", check-cfg = [
 ] }
 
 [patch.crates-io]
+vize_armature = { path = "third_party/rust/vize_armature" }
 vize_atelier_core = { path = "third_party/rust/vize_atelier_core" }
-vize_s1_to_s2 = { path = "third_party/rust/vize_s1_to_s2" }
+vize_atelier_dom = { path = "third_party/rust/vize_atelier_dom" }
+vize_l1_to_l2 = { path = "third_party/rust/vize_l1_to_l2" }
+vize_l4 = { path = "third_party/rust/vize_l4" }

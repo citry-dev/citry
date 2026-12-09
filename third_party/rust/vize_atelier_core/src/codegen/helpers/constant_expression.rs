@@ -16,8 +16,7 @@ use oxc_ast_visit::{
 use oxc_parser::Parser;
 use oxc_span::SourceType;
 use oxc_syntax::scope::ScopeFlags;
-use vize_croquis::builtins::is_global_allowed;
-use vize_s0::{FxHashSet, String};
+use vize_l0::{FxHashSet, String, template_globals::is_vue_template_global as is_constant_global};
 
 fn is_constant_binding(binding_type: BindingType) -> bool {
     matches!(
@@ -51,7 +50,7 @@ fn is_runtime_helper_ident(name: &str) -> bool {
 #[derive(Default)]
 struct RuntimeDependencyVisitor<'a> {
     bindings: Option<&'a BindingMetadata>,
-    scopes: Vec<FxHashSet<vize_s0::String>>,
+    scopes: Vec<FxHashSet<vize_l0::String>>,
     has_dynamic_dependency: bool,
 }
 
@@ -80,7 +79,7 @@ impl<'a> RuntimeDependencyVisitor<'a> {
         match pattern {
             oxc_ast_types::BindingPattern::BindingIdentifier(ident) => {
                 if let Some(scope) = self.scopes.last_mut() {
-                    scope.insert(vize_s0::String::new(ident.name.as_str()));
+                    scope.insert(vize_l0::String::new(ident.name.as_str()));
                 }
             }
             oxc_ast_types::BindingPattern::ObjectPattern(obj) => {
@@ -113,7 +112,7 @@ impl<'a> Visit<'_> for RuntimeDependencyVisitor<'a> {
         }
 
         let name = ident.name.as_str();
-        if self.is_local(name) || is_global_allowed(name) || is_runtime_helper_ident(name) {
+        if self.is_local(name) || is_constant_global(name) || is_runtime_helper_ident(name) {
             return;
         }
 
@@ -191,12 +190,12 @@ pub fn is_constant_simple_expression(
     // Retained fast path (P1-7): the parse-once AST still describes these
     // exact bytes and the dialect gate holds — walk it instead of re-parsing.
     if let Some(js) = crate::retained::retained_whole_expression(exp)
-        && crate::retained::js_module_compatible(js)
+        && crate::retained::js_module_compatible(&js)
     {
         let mut visitor = RuntimeDependencyVisitor::new(bindings);
         visitor.visit_expression(js.ast);
         let result = !visitor.has_dynamic_dependency;
-        #[cfg(any(test, feature = "davinci-differential"))]
+        #[cfg(any(test, feature = "legacy-differential"))]
         {
             // Dual-run in an uncounted arena; divergence panics.
             let legacy =
