@@ -17,6 +17,7 @@ def main() -> None:
         "node": subprocess.check_output(["/usr/local/bin/node", "--version"], text=True).strip(),
         "npm": subprocess.check_output(["/usr/local/bin/npm", "--version"], text=True).strip(),
         "codex": subprocess.check_output(["/usr/local/bin/codex", "--version"], text=True).strip(),
+        "claude_code": subprocess.check_output(["/usr/local/bin/claude", "--version"], text=True).strip(),
         "packages": {package: version(package) for package in PACKAGES},
     }
     Path("/opt/agent-eval/versions.json").write_text(json.dumps(versions, indent=2) + "\n", encoding="utf-8")

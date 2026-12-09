@@ -1,0 +1,4 @@
+*
+!Dockerfile
+!requirements.lock
+!egress_addon.py

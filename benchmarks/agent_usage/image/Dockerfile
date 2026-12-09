@@ -21,6 +21,13 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && rm -rf /var/lib/apt/lists/* \
     && npm install --global @openai/codex@0.153.4 \
     && npm cache clean --force
+# Claude Code ships a native binary per platform as an optional npm
+# dependency; its install script links the one for this machine. A version is
+# pinned because the start-event allowlist (claude_allowlist.json) lists the
+# tools and commands of this exact version. DISABLE_AUTOUPDATER keeps the
+# installer from fetching a newer build.
+RUN DISABLE_AUTOUPDATER=1 npm install --global @anthropic-ai/claude-code@2.1.327 \
+    && npm cache clean --force
 
 # The context is this directory; only public package pins and this helper enter it.
 COPY requirements.lock /opt/agent-eval/requirements.lock
