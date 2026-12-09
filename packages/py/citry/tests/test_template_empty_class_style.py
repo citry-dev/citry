@@ -326,3 +326,50 @@ def test_input_hook_sees_the_compiled_true_on_a_dynamic_element(action: str, exp
 
     assert seen == [True]
     assert f"<main>{expected}</main>" in html
+
+
+def test_rendering_does_not_evaluate_a_lazy_input() -> None:
+    asked: list[str] = []
+
+    class Lazy:
+        """
+        Stands in for a Django lazy object, which evaluates itself when
+        Python asks for its `__class__` (as `isinstance()` does).
+        Records each ask.
+        """
+
+        @property
+        def __class__(self) -> type:  # type: ignore[override]
+            asked.append("__class__")
+            return Lazy
+
+    class Probe(Extension):
+        name = "probe"
+
+        # Implementing this hook makes Citry check every component input for
+        # the compiled-empty marker. The body stays empty because only the
+        # hook's presence matters here.
+        def on_component_input(self, ctx):
+            pass
+
+    engine = Citry(autodiscover=False, extensions=[Probe])
+
+    class Child(Component):
+        citry = engine
+        template = """
+          <span>x</span>
+        """
+
+    class Page(Component):
+        citry = engine
+        template = """
+          <main><c-child c-token="token" /></main>
+        """
+
+        def template_data(self, kwargs, slots) -> dict[str, object]:
+            return {"token": kwargs["token"]}
+
+    html = _strip_cid(str(Page(token=Lazy())))
+
+    assert asked == []
+    assert "<span>x</span>" in html
