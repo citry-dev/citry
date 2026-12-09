@@ -2,89 +2,95 @@
 
 mod collector;
 mod collector_targets;
+mod function_shape;
 mod inline_handler;
 pub(crate) mod nesting;
+mod normalize;
 mod parse_checks;
 pub(crate) mod prefix;
 mod reparse;
 mod retained_rewrite;
 mod rewrite;
+mod scope;
 mod shape_checks;
 mod splice;
 mod typescript;
 
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType};
-use vize_s0::{Allocator, Box, String};
+use vize_l0::{Allocator, Box, String, cstr};
 
-use crate::{ConstantType, ExpressionNode, SimpleExpressionNode, lane::TransformContext};
+use crate::{
+    CompoundExpressionChild, CompoundExpressionNode, ConstantType, ExpressionNode,
+    SimpleExpressionNode, lane::TransformContext,
+};
 
+pub(crate) use normalize::normalize_expression;
+pub(crate) use reparse::rewrite_for_alias;
+pub(crate) use rewrite::report_invalid_expression;
+
+pub use function_shape::is_typescript_function_expression;
 pub use inline_handler::process_inline_handler;
+pub(crate) use inline_handler::process_model_handler;
 pub use nesting::{
     MAX_EXPRESSION_NESTING_DEPTH, expression_exceeds_max_depth, expression_has_balanced_delimiters,
     expression_is_safe_to_parse, expression_nesting_depth,
 };
 pub use prefix::{is_simple_identifier, prefix_identifiers_in_expression};
 use rewrite::rewrite_expression;
-pub use shape_checks::{is_event_handler_reference_node, is_function_expression_node};
+pub use scope::is_template_global;
+pub use shape_checks::{
+    is_event_handler_reference_node, is_function_expression_node,
+    is_typescript_function_expression_node,
+};
 use shape_checks::{is_function_shape, is_handler_reference_shape};
-pub use typescript::strip_typescript_from_expression;
+pub use typescript::{erase_typescript, erase_typescript_params, strip_typescript_from_expression};
+pub use vize_relief::{ExpressionScope, for_each_function_var};
+
+/// An authored empty directive value has no runtime expression, while its
+/// presence and location remain meaningful to parser and lint consumers.
+pub fn is_empty_dynamic_expression(expression: &ExpressionNode<'_>) -> bool {
+    matches!(expression, ExpressionNode::Simple(simple)
+        if !simple.is_static && simple.content.trim().is_empty())
+}
 
 /// Returns true if an expression is a callable reference that should be passed
 /// through directly as an event handler, not wrapped as `$event => (...)`.
 pub fn is_event_handler_reference_expression(content: &str) -> bool {
-    if !expression_is_safe_to_parse(content) {
-        return false;
-    }
-    let allocator = crate::expr_parse_probe::parse_arena();
-    let parser = Parser::new(&allocator, content, SourceType::default().with_module(true));
-    let Ok(expr) = parser.parse_expression() else {
-        return false;
-    };
-    // The whole text must be this one expression, as in Vue's check.
-    only_trailing_trivia(&content[expr.span().end as usize..]) && is_handler_reference_shape(&expr)
+    with_whole_expression(
+        content,
+        SourceType::default().with_module(true),
+        is_handler_reference_shape,
+    )
+    .unwrap_or(false)
 }
 
 /// Returns true if the whole expression is a function / arrow function expression.
 pub fn is_function_expression(content: &str) -> bool {
-    if !expression_is_safe_to_parse(content) {
-        return false;
-    }
-    let allocator = crate::expr_parse_probe::parse_arena();
-    let parser = Parser::new(&allocator, content, SourceType::default().with_module(true));
-    let Ok(expr) = parser.parse_expression() else {
-        return false;
-    };
-    // The whole text must be this one expression. Vue's own check reads only
-    // the first statement, so it writes `() => a(); b()` unwrapped, which
-    // does not parse; requiring the whole text sends it to the block form.
-    only_trailing_trivia(&content[expr.span().end as usize..]) && is_function_shape(&expr)
+    with_whole_expression(
+        content,
+        SourceType::default().with_module(true),
+        is_function_shape,
+    )
+    .unwrap_or(false)
 }
 
-/// Whether `rest` holds only whitespace and comments. `Parser::parse_expression`
-/// stops after one complete expression without checking that the input ended,
-/// so the shape checks call this on the text after the parsed expression:
-/// `foo; bar()` must not read as the handler reference `foo`, or the whole
-/// text is emitted where only that reference is valid.
-fn only_trailing_trivia(rest: &str) -> bool {
-    let mut rest = rest.trim_start();
-    while !rest.is_empty() {
-        if let Some(line) = rest.strip_prefix("//") {
-            // JavaScript ends a line comment at any of its four line terminators.
-            rest = line
-                .find(['\n', '\r', '\u{2028}', '\u{2029}'])
-                .map_or("", |end| &line[end..]);
-        } else if let Some(block) = rest.strip_prefix("/*") {
-            let Some(end) = block.find("*/") else {
-                return false;
-            };
-            rest = &block[end + 2..];
-        } else {
-            return false;
-        }
-        rest = rest.trim_start();
+fn with_whole_expression<T>(
+    content: &str,
+    source_type: SourceType,
+    decide: impl FnOnce(&oxc_ast::ast::Expression<'_>) -> T,
+) -> Option<T> {
+    if !expression_is_safe_to_parse(content) {
+        return None;
     }
-    true
+    let allocator = crate::expr_parse_probe::parse_arena();
+    // The bare parser accepts a prefix (`save; count++` as `save`). Require
+    // one whole expression. The newline also terminates authored line comments.
+    let wrapped = cstr!("({content}\n)");
+    let expr = Parser::new(&allocator, &wrapped, source_type)
+        .parse_expression()
+        .ok()?;
+    (expr.span().end as usize == wrapped.len()).then(|| decide(expr.get_inner_expression()))
 }
 
 /// Rewrite Vue 2 pipe filters in `exp` in place, mirroring
@@ -148,11 +154,24 @@ pub fn process_expression<'a>(
     exp: &ExpressionNode<'a>,
     as_params: bool,
 ) -> ExpressionNode<'a> {
+    process_expression_shape(ctx, exp, as_params, false)
+}
+
+pub(crate) fn process_branch_key<'a>(
+    ctx: &mut TransformContext<'a>,
+    exp: &ExpressionNode<'a>,
+) -> ExpressionNode<'a> {
+    process_expression_shape(ctx, exp, false, true)
+}
+
+fn process_expression_shape<'a>(
+    ctx: &mut TransformContext<'a>,
+    exp: &ExpressionNode<'a>,
+    as_params: bool,
+    branch_key: bool,
+) -> ExpressionNode<'a> {
     let allocator = ctx.allocator;
 
-    // `mut` is only consumed by the legacy filter rewrite below; without the
-    // `legacy` feature that block is cfg'd out and the binding is never mutated.
-    #[cfg_attr(not(feature = "legacy"), allow(unused_mut))]
     let mut normalized = normalize_expression(exp, allocator, ctx.source);
 
     // Vue 2 pipe filters (`{{ msg | capitalize }}`): split the top-level `|`
@@ -192,15 +211,37 @@ pub fn process_expression<'a>(
         return ExpressionNode::Simple(normalized);
     }
 
+    // Slot parameters retain their own grammar, including error ownership.
+    // Keep their original bytes and carrier for codegen's default-RHS walk;
+    // no synthetic parameter parse or expression rewrite can consume this role.
+    if as_params
+        && let Some(retained) = normalized.js_ast
+        && retained.raw == *content
+        && let Some(parameters) = retained.as_slot_parameters()
+    {
+        if let Err(errors) = parameters
+            && let Some(error) = errors.first()
+        {
+            rewrite::report_invalid_expression(ctx, error.message.as_ref(), &normalized.loc);
+        }
+        normalized.is_ref_transformed = true;
+        return ExpressionNode::Simple(normalized);
+    }
+
     // Strip TypeScript if needed, then optionally prefix identifiers
+    let mut compound_key = false;
     let processed = if ctx.options.prefix_identifiers {
         // rewrite_expression handles both TS stripping and prefixing; the
         // retained AST rides along when it still describes these bytes (P1-7).
         let retained = crate::retained::retained_whole_expression(&normalized);
-        // Only an event handler may hold statements (see `process_inline_handler`).
-        let result = rewrite_expression(content, ctx, as_params, false, retained);
+        // Citry: only an event handler may hold statements (see
+        // `process_inline_handler`).
+        let result = rewrite_expression(content, ctx, as_params, false, retained.as_ref(), false);
         if result.used_unref {
             ctx.helper(crate::RuntimeHelper::Unref);
+        }
+        if result.used_is_ref {
+            ctx.helper(crate::RuntimeHelper::IsRef);
         }
         // The expression failed to parse entirely and was passed through
         // raw — report it instead of silently emitting broken render code.
@@ -208,15 +249,22 @@ pub fn process_expression<'a>(
         if let Some(detail) = &result.parse_error {
             rewrite::report_invalid_expression(ctx, detail, &normalized.loc);
         }
+        compound_key = branch_key && !is_simple_identifier(content) && result.has_identifiers;
         result.code
     } else if ctx.options.is_ts {
-        // Only strip TypeScript, no prefixing
-        strip_typescript_from_expression(content)
+        // Only erase TypeScript, no prefixing
+        let retained = crate::retained::retained_whole_expression(&normalized);
+        erase_typescript(
+            content,
+            retained
+                .as_ref()
+                .is_some_and(crate::retained::js_module_compatible),
+        )
     } else {
         String::new(content)
     };
 
-    ExpressionNode::Simple(Box::new_in(
+    let simple = Box::new_in(
         SimpleExpressionNode {
             content: allocator.alloc_str(&processed),
             is_static: false,
@@ -229,7 +277,16 @@ pub fn process_expression<'a>(
             is_ref_transformed: true,
         },
         &allocator,
-    ))
+    );
+    if compound_key {
+        let mut compound = CompoundExpressionNode::new(allocator, normalized.loc.clone());
+        compound
+            .children
+            .push(CompoundExpressionChild::Simple(simple));
+        ExpressionNode::Compound(Box::new_in(compound, &allocator))
+    } else {
+        ExpressionNode::Simple(simple)
+    }
 }
 
 /// Clone an expression node.
@@ -279,49 +336,6 @@ pub(crate) fn clone_expression<'a>(
             },
             &allocator,
         )),
-    }
-}
-
-pub(crate) fn normalize_expression<'a>(
-    exp: &ExpressionNode<'a>,
-    allocator: &'a Allocator,
-    source: &'a str,
-) -> Box<'a, SimpleExpressionNode<'a>> {
-    match exp {
-        ExpressionNode::Simple(simple) => Box::new_in(
-            SimpleExpressionNode {
-                content: simple.content,
-                is_static: simple.is_static,
-                const_type: simple.const_type,
-                loc: simple.loc.clone(),
-                // Byte-identical clone: the retained parse still applies (P1-7).
-                js_ast: simple.js_ast,
-                hoisted: None,
-                identifiers: None,
-                is_handler_key: simple.is_handler_key,
-                is_ref_transformed: simple.is_ref_transformed,
-            },
-            &allocator,
-        ),
-        ExpressionNode::Compound(compound) => Box::new_in(
-            SimpleExpressionNode {
-                // Read back from the source and decoded as Vue reads it (see `entity`).
-                content: crate::entity::authored_expression_str(
-                    allocator,
-                    source,
-                    compound.loc.span,
-                ),
-                is_static: false,
-                const_type: ConstantType::NotConstant,
-                loc: compound.loc.clone(),
-                js_ast: None,
-                hoisted: None,
-                identifiers: None,
-                is_handler_key: compound.is_handler_key,
-                is_ref_transformed: false,
-            },
-            &allocator,
-        ),
     }
 }
 

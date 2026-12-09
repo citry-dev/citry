@@ -4,9 +4,9 @@
 //! Vue decodes the references in a directive value by the HTML attribute
 //! rule, and in an interpolation (`{{ }}`) by the text rule, before it reads
 //! the JavaScript, so `@click="msg = 'Tom &amp; Jerry'"` assigns
-//! `Tom & Jerry`. Vize compiles a template on one of two lanes: the S2
-//! emitter in `vize_s1_to_s2` writes it when it can, and the patched
-//! `vize_atelier_core` code generator writes it when S2 declines. Each case
+//! `Tom & Jerry`. Vize compiles a template on one of two lanes: the L2
+//! emitter in `vize_l4` writes it when it can, and the patched
+//! `vize_atelier_core` code generator writes it when L2 declines. Each case
 //! runs on each lane, with `prefix_identifiers` and without static hoisting,
 //! as Citry compiles, and expects a part of the code that
 //! `@vue/compiler-dom` 3.5.44 writes for the same template.
@@ -14,7 +14,8 @@
 #![allow(clippy::disallowed_macros)]
 
 use vize_atelier_dom::{Allocator, DomCompilerOptions, compile_template_legacy_with_options};
-use vize_s1_to_s2::{DomEmitOptions, LegacyCaps, emit_dom_source_with_options};
+use vize_l1_to_l2::LegacyCaps;
+use vize_l4::targets::dom::artifact::{DomEmitOptions, emit_dom_source_with_options};
 
 /// (template, a part of the code `@vue/compiler-dom` 3.5.44 writes for it)
 const CASES: &[(&str, &str)] = &[
@@ -120,8 +121,8 @@ const CASES: &[(&str, &str)] = &[
     ),
 ];
 
-/// The S2 lane alone. A refusal fails the test: each case must stay on it.
-fn emit_s2(source: &str) -> String {
+/// The L2 lane alone. A refusal fails the test: each case must stay on it.
+fn emit_l2(source: &str) -> String {
     let allocator = Allocator::new();
     let options = DomEmitOptions {
         prefix_identifiers: true,
@@ -130,10 +131,10 @@ fn emit_s2(source: &str) -> String {
     };
     emit_dom_source_with_options(&allocator, source, LegacyCaps::VUE3, &options)
         .map(|emitted| emitted.assembled().to_string())
-        .unwrap_or_else(|error| panic!("S2 refused {source:?}: {error:?}"))
+        .unwrap_or_else(|error| panic!("L2 refused {source:?}: {error:?}"))
 }
 
-/// The `vize_atelier_core` lane alone, with S2 turned off.
+/// The `vize_atelier_core` lane alone, with L2 turned off.
 fn emit_shipped(source: &str) -> String {
     let allocator = Allocator::new();
     let options = DomCompilerOptions {
@@ -150,7 +151,7 @@ fn emit_shipped(source: &str) -> String {
 #[test]
 fn the_s2_lane_decodes_as_vue_compiler_dom() {
     for (source, expected) in CASES {
-        let output = emit_s2(source);
+        let output = emit_l2(source);
         assert!(
             output.contains(expected),
             "{source}\nexpected Vue's\n{expected}\nin\n{output}"

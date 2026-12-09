@@ -3424,10 +3424,15 @@ byte offsets into `transformedTemplate`, and `originalStart`/`originalEnd`
 are offsets into the template Citry passed to the compiler. Element positions
 are opening-tag spans, except for the parser-implied elements described
 next, and `path` matches the artifact's `elements[].path`.
-The template parser adds a `tbody` around a table's direct rows and a `tr`
-around direct cells, as the browser's HTML parser does. Such an element has
-no authored tag, so its record keeps its `path` but has no
-`originalStart`/`originalEnd`.
+The template parser adds a `tbody` around a table's direct rows, and a
+`tbody` and a `tr` around cells written directly in a `<table>`, as the
+browser's HTML parser does (Citry's patched copies of `vize_atelier_dom` and
+`vize_l4` turn these browser rules on; Vue's own compiler builds a template
+as written). Such an element has no authored tag, so its record keeps its
+`path` but has no `originalStart`/`originalEnd`. A cell written directly in
+an authored `<tbody>` stays its child, although the browser adds a `tr`
+there, so the server leaves that `<tbody>` empty for Vue to fill in the
+browser.
 
 `anchors` lists each marker the render function creates, keyed to the
 opening tag of the construct that creates it:

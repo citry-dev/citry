@@ -20,10 +20,13 @@ sha2 = { workspace = true }
 stacker = { workspace = true }
 vize_atelier_core = { workspace = true }
 vize_atelier_dom = { workspace = true }
-vize_s1 = { workspace = true }
-# Keep Maturin's sdist path-dependency discovery connected to the patched S2
-# emitter that vize_atelier_dom uses transitively.
-vize_s1_to_s2 = { workspace = true }
+vize_l1 = { workspace = true }
+# The authored text plan and the `v-pre` check call the lowering and the
+# emitter directly. Depending on the patched copies here also keeps
+# Maturin's sdist path-dependency discovery connected to them, since
+# vize_atelier_dom reaches them only through crates.io names.
+vize_l1_to_l2 = { workspace = true }
+vize_l4 = { workspace = true }
 
 [dev-dependencies]
 # The tests compile each template on the `vize_atelier_core` lane alone too,

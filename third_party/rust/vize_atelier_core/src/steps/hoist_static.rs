@@ -2,20 +2,23 @@
 //!
 //! Hoists static nodes to reduce runtime overhead.
 
+mod branch_root;
 mod props;
 mod static_type;
 #[cfg(test)]
 mod tests;
 
+use branch_root::wrapped_branch_root;
 use props::{
     create_props_expression, has_static_props, hoist_element_props, is_hoistable_static_prop,
 };
 pub use static_type::{StaticType, get_static_type, is_static_node};
 use static_type::{has_only_native_element_descendants, has_only_static_nested_children};
 
-use vize_s0::{Allocator, Box, String, Vec, ensure_sufficient_stack};
+use vize_l0::{Allocator, Box, String, Vec, ensure_sufficient_stack};
 
 use crate::lane::TransformContext;
+use crate::steps::v_for::{is_key_bind, template_item_component};
 use crate::{
     AttributeNode, ElementNode, ElementType, JsChildNode, Namespace, PropNode, RuntimeHelper,
     SourceLocation, TemplateChildNode, TemplateTextChildNode, TextNode, VNodeCall, VNodeChildren,
@@ -42,10 +45,9 @@ fn hoist_static_inner<'a>(
     }
 
     let allocator = ctx.allocator;
-    let mut i = 0;
 
-    while i < children.len() {
-        let static_type = get_static_type(&children[i]);
+    for child in children.iter_mut() {
+        let static_type = get_static_type(child);
 
         match static_type {
             StaticType::FullyStatic => {
@@ -53,13 +55,11 @@ fn hoist_static_inner<'a>(
                 // They must use createElementBlock for proper block tracking
                 // Only hoist their props instead
                 if is_root
-                    && let TemplateChildNode::Element(el) = &mut children[i]
+                    && let TemplateChildNode::Element(el) = &mut *child
                     && should_hoist_props(ctx, el)
                 {
                     hoist_element_props(ctx, el, allocator);
-                } else if hoist_static_vnodes
-                    && let TemplateChildNode::Element(el) = &mut children[i]
-                {
+                } else if hoist_static_vnodes && let TemplateChildNode::Element(el) = &mut *child {
                     // Scope ids are computed once per compile and repeat on
                     // every hoisted element, so they land in the arena as atoms.
                     let scope_id = ctx
@@ -69,7 +69,7 @@ fn hoist_static_inner<'a>(
                         .map(|id| allocator.alloc_str(id));
                     let vnode_call = create_vnode_call_from_element(allocator, el, scope_id);
                     let hoist_index = ctx.hoist(vnode_call);
-                    children[i] = TemplateChildNode::Hoisted(hoist_index);
+                    *child = TemplateChildNode::Hoisted(hoist_index);
                     ctx.helper(RuntimeHelper::CreateElementVNode);
                 }
             }
@@ -77,7 +77,7 @@ fn hoist_static_inner<'a>(
                 // Root elements with dynamic text still benefit from hoisted
                 // static props while preserving block tracking.
                 if is_root
-                    && let TemplateChildNode::Element(el) = &mut children[i]
+                    && let TemplateChildNode::Element(el) = &mut *child
                     && should_hoist_props(ctx, el)
                 {
                     hoist_element_props(ctx, el, allocator);
@@ -85,7 +85,7 @@ fn hoist_static_inner<'a>(
             }
             StaticType::NotStatic => {
                 // Cannot hoist, but check children recursively (not as root)
-                match &mut children[i] {
+                match &mut *child {
                     TemplateChildNode::Element(el) => {
                         if should_hoist_props(ctx, el)
                             && ((is_root
@@ -116,8 +116,18 @@ fn hoist_static_inner<'a>(
                             for child in branch.children.iter_mut() {
                                 if let TemplateChildNode::Element(el) = child {
                                     // Only hoist inside the branch root's children
-                                    ensure_sufficient_stack(|| {
-                                        hoist_static_inner(ctx, &mut el.children, false, true);
+                                    ensure_sufficient_stack(|| match wrapped_branch_root(el) {
+                                        Some(inner) => {
+                                            hoist_static_inner(
+                                                ctx,
+                                                &mut inner.children,
+                                                false,
+                                                true,
+                                            );
+                                        }
+                                        None => {
+                                            hoist_static_inner(ctx, &mut el.children, false, true)
+                                        }
                                     });
                                 }
                             }
@@ -130,7 +140,6 @@ fn hoist_static_inner<'a>(
                 }
             }
         }
-        i += 1;
     }
 }
 
@@ -141,7 +150,18 @@ fn hoist_for_children<'a>(
 ) {
     match children.as_mut_slice() {
         [TemplateChildNode::Element(el)] if el.tag_type == ElementType::Template => {
-            hoist_for_children(ctx, &mut el.children, allocator);
+            // A keyed template's sole component carries the loop key in its
+            // props, so only its descendants can be hoisted.
+            if template_item_component(el).is_some()
+                && el.props.iter().any(is_key_bind)
+                && let [TemplateChildNode::Element(component)] = el.children.as_mut_slice()
+            {
+                ensure_sufficient_stack(|| {
+                    hoist_static_inner(ctx, &mut component.children, false, true);
+                });
+            } else {
+                hoist_for_children(ctx, &mut el.children, allocator);
+            }
         }
         [TemplateChildNode::Element(el)] => {
             // A single v-for child is the loop item's block root, so the VNode
@@ -207,9 +227,7 @@ fn create_children_expression<'a>(
     }
 
     // For a single text child, use Single variant with Text
-    if children.len() == 1
-        && let TemplateChildNode::Text(text) = &children[0]
-    {
+    if let [TemplateChildNode::Text(text)] = children.as_slice() {
         let text_node = TextNode::new(text.content, text.loc.clone());
         return Some(VNodeChildren::Single(TemplateTextChildNode::Text(
             Box::new_in(text_node, &allocator),

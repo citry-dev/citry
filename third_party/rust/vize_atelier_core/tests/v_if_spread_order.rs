@@ -1,7 +1,7 @@
 use vize_atelier_core::{
     CodegenOptions, CodegenResult, TransformOptions, generate, parse, transform,
 };
-use vize_s0::String;
+use vize_l0::String;
 
 fn result_output(result: &CodegenResult) -> String {
     let mut output = String::with_capacity(result.preamble.len() + result.code.len() + 1);
@@ -16,7 +16,7 @@ fn compile(source: &str) -> String {
 }
 
 fn compile_with_options(source: &str, mut codegen_options: CodegenOptions) -> String {
-    let allocator = vize_s0::Allocator::new();
+    let allocator = vize_l0::Allocator::new();
     let (mut root, errors) = parse(&allocator, source);
     assert!(errors.is_empty(), "Parse errors: {errors:?}");
     transform(
@@ -73,9 +73,47 @@ fn component_v_if_keeps_interleaved_object_spreads_in_source_order() {
 
     assert!(
         output.contains(
-            "_mergeProps({\n      key: 0,\n      id: \"before\"\n    }, _toHandlers(_ctx.listeners, true), {\n      title: \"middle\"\n    }, _ctx.attrs, {\n      onClick: _ctx.after\n    })",
+            "_mergeProps({\n      key: 0,\n      id: \"before\"\n    }, _toHandlers(_ctx.listeners), {\n      title: \"middle\"\n    }, _ctx.attrs, {\n      onClick: _ctx.after\n    })",
         ),
         "component spreads and prop segments must keep source order:\n{output}",
+    );
+}
+
+#[test]
+fn object_v_on_preserves_case_only_for_native_elements() {
+    let component = compile(r#"<Widget v-on="handlers" />"#);
+    let native = compile(r#"<div v-on="handlers"></div>"#);
+    let component_if = compile(r#"<Widget v-if="show" v-on="handlers" />"#);
+    let native_if = compile(r#"<div v-if="show" v-on="handlers"></div>"#);
+    let component_for = compile(r#"<Widget v-for="item in items" v-on="handlers" />"#);
+    let native_for = compile(r#"<div v-for="item in items" v-on="handlers"></div>"#);
+    assert!(
+        component.contains("_toHandlers(_ctx.handlers)"),
+        "{component}"
+    );
+    assert!(
+        !component.contains("_toHandlers(_ctx.handlers, true)"),
+        "{component}"
+    );
+    assert!(
+        native.contains("_toHandlers(_ctx.handlers, true)"),
+        "{native}"
+    );
+    assert!(
+        component_if.contains("_toHandlers(_ctx.handlers)"),
+        "{component_if}"
+    );
+    assert!(
+        native_if.contains("_toHandlers(_ctx.handlers, true)"),
+        "{native_if}"
+    );
+    assert!(
+        component_for.contains("_toHandlers(_ctx.handlers)"),
+        "{component_for}"
+    );
+    assert!(
+        native_for.contains("_toHandlers(_ctx.handlers, true)"),
+        "{native_for}"
     );
 }
 

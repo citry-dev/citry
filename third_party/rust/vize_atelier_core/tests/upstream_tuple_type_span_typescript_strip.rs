@@ -15,6 +15,11 @@
 //! return `Unchanged` instead of panicking. Every row is still asserted so the
 //! exposure cannot be quietly reintroduced by a future pin. See
 //! `upstream_tuple_type_span_assertion.rs` for the full boundary matrix.
+#![expect(
+    clippy::disallowed_types,
+    clippy::disallowed_methods,
+    reason = "fixtures use std strings"
+)]
 
 use std::panic::{self, AssertUnwindSafe};
 
@@ -33,7 +38,7 @@ enum TransformOutcome {
     UpstreamSpanAssertion(String),
 }
 
-fn classify(transform: fn(&str) -> vize_s0::String, source: &str) -> TransformOutcome {
+fn classify(transform: fn(&str) -> vize_l0::String, source: &str) -> TransformOutcome {
     let previous_hook = panic::take_hook();
     panic::set_hook(Box::new(|_| {}));
     let transformed =

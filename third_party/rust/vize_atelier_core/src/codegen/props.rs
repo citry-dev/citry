@@ -19,7 +19,8 @@ pub use directives::{
 };
 pub use events::von_event_key_for;
 pub(crate) use events::{
-    duplicate_von_event_keys, generate_merged_event_handlers, get_von_event_key,
+    bypasses_component_cache, duplicate_von_event_keys, generate_merged_event_handlers,
+    get_von_event_key,
 };
 pub use generate::generate_props;
 pub use static_merge::StaticMerge;
@@ -59,7 +60,11 @@ pub(crate) fn generate_vbind_object_exp(ctx: &mut CodegenContext, props: &[PropN
 }
 
 /// Generate the v-on object expression wrapped with toHandlers
-pub(crate) fn generate_von_object_exp(ctx: &mut CodegenContext, props: &[PropNode<'_>]) {
+pub(crate) fn generate_von_object_exp(
+    ctx: &mut CodegenContext,
+    props: &[PropNode<'_>],
+    is_plain_element: bool,
+) {
     ctx.use_helper(RuntimeHelper::ToHandlers);
     ctx.push(ctx.helper(RuntimeHelper::ToHandlers));
     ctx.push("(");
@@ -70,7 +75,11 @@ pub(crate) fn generate_von_object_exp(ctx: &mut CodegenContext, props: &[PropNod
             && let Some(exp) = &dir.exp
         {
             generate_expression(ctx, exp);
-            ctx.push(", true"); // true for handlerOnly
+            // Preserve uppercase event names only for native elements.
+            // Component emits expect `onUpdate:modelValue`, not `on:update:modelValue`.
+            if is_plain_element {
+                ctx.push(", true");
+            }
             break;
         }
     }

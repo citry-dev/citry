@@ -11,15 +11,15 @@ use super::{
         children::{generate_children, generate_children_force_array, is_directive_comment},
         context::CodegenContext,
         expression::generate_expression,
-        helpers::{is_builtin_component, to_valid_asset_identifier},
+        helpers::{is_builtin_component, js_string_contents, to_valid_asset_identifier},
         node::generate_node,
         patch_flag::{
             calculate_element_patch_info, calculate_element_patch_info_skip_is, patch_flag_name,
         },
         props::generate_props,
         slots::{
-            generate_slot_outlet_name, generate_slot_outlet_props, generate_slots,
-            has_slot_children, has_slot_outlet_props, needs_dynamic_slots_patch,
+            generate_slot_outlet_fallback, generate_slot_outlet_name, generate_slot_outlet_props,
+            generate_slots, has_slot_children, has_slot_outlet_props, needs_dynamic_slots_patch,
         },
     },
     directives::{
@@ -32,7 +32,7 @@ use super::{
     },
     v_once::generate_v_once_element,
 };
-use vize_s0::ToCompactString;
+use vize_l0::ToCompactString;
 
 /// Generate element as a block
 pub fn generate_element_block(ctx: &mut CodegenContext, el: &ElementNode<'_>) {
@@ -104,27 +104,16 @@ pub fn generate_element_block(ctx: &mut CodegenContext, el: &ElementNode<'_>) {
                 ctx.push(", {}, () => [");
             }
             ctx.indent();
-            let filtered: Vec<_> = el
-                .children
-                .iter()
-                .filter(|c| !is_directive_comment(c))
-                .collect();
-            for (i, child) in filtered.iter().enumerate() {
-                if i > 0 {
-                    ctx.push(",");
-                }
-                ctx.newline();
-                generate_node(ctx, child);
-            }
+            generate_slot_outlet_fallback(ctx, &el.children);
             ctx.deindent();
             ctx.newline();
-            ctx.push("])");
+            ctx.finish_slot_outlet("])", true, true);
         } else if has_slot_outlet_props(el) {
             ctx.push(", ");
             generate_slot_outlet_props(ctx, el);
-            ctx.push(")");
+            ctx.finish_slot_outlet(")", false, true);
         } else {
-            ctx.push(")");
+            ctx.finish_slot_outlet(")", false, false);
         }
 
         // Close withMemo wrapper if v-memo was present (unlikely but safe)
@@ -143,10 +132,12 @@ pub fn generate_element_block(ctx: &mut CodegenContext, el: &ElementNode<'_>) {
         // Track helpers for preamble
         ctx.use_helper(RuntimeHelper::OpenBlock);
 
-        // Open block wrapper
-        ctx.push("(");
-        ctx.push_vnode_helper(RuntimeHelper::OpenBlock);
-        ctx.push("(), ");
+        // Open block wrapper, anchored at the element opening the block.
+        ctx.push_mapped("(", el.loc.span.start);
+        if !ctx.untracked_children {
+            ctx.push_vnode_helper(RuntimeHelper::OpenBlock);
+            ctx.push("(), ");
+        }
     }
 
     match el.tag_type {
@@ -154,18 +145,13 @@ pub fn generate_element_block(ctx: &mut CodegenContext, el: &ElementNode<'_>) {
             ctx.use_helper(RuntimeHelper::CreateElementBlock);
             ctx.push_vnode_helper(RuntimeHelper::CreateElementBlock);
             ctx.push("(\"");
-            // Anchor the generated tag-name string back to the element's source
-            // position (the `<` of the open tag). No-op without `source_map`.
-            ctx.record_mapping(el.loc.span.start);
-            ctx.push(el.tag);
+            // Anchor the generated tag name at the authored tag name (the byte
+            // after the open tag's `<`). No-op without `source_map`.
+            ctx.push_tag(el);
             ctx.push("\"");
 
             // Calculate patch flag and dynamic props
-            let (patch_flag, dynamic_props) = calculate_element_patch_info(
-                el,
-                ctx.options.binding_metadata.as_ref(),
-                ctx.cache_handlers_in_current_scope(),
-            );
+            let (patch_flag, dynamic_props) = calculate_element_patch_info(el, ctx);
             let has_patch_info = patch_flag.is_some() || dynamic_props.is_some();
 
             // Generate props (only if there are renderable props, not just v-show)
@@ -182,17 +168,11 @@ pub fn generate_element_block(ctx: &mut CodegenContext, el: &ElementNode<'_>) {
                 ctx.push(", null");
             }
 
-            // Generate children
-            // When props are hoisted and only TEXT flag is set, omit the patch flag
-            // (Vue optimizes block elements with hoisted static props)
-            // v-memo elements don't need patch flags (memo handles change detection)
-            let should_emit_patch_flag = if memo_cache_index.is_some() {
-                false
-            } else if let Some(flag) = patch_flag {
-                !(el.hoisted_props_index.is_some() && flag == 1)
-            } else {
-                false
-            };
+            // Generate children. Hoisted props do not make dynamic text static:
+            // Vue's block patcher needs TEXT to revisit a text-only child even
+            // when the element's props come from a hoisted object (#10168).
+            // v-memo elements don't need patch flags (memo handles change detection).
+            let should_emit_patch_flag = memo_cache_index.is_none() && patch_flag.is_some();
             let effective_has_patch_info = has_patch_info && should_emit_patch_flag;
             if !el.children.is_empty() {
                 ctx.push(", ");
@@ -227,9 +207,7 @@ pub fn generate_element_block(ctx: &mut CodegenContext, el: &ElementNode<'_>) {
                     if i > 0 {
                         ctx.push(", ");
                     }
-                    ctx.push("\"");
-                    ctx.push(prop);
-                    ctx.push("\"");
+                    ctx.push_string_literal(prop);
                 }
                 ctx.push("]");
             }
@@ -263,7 +241,7 @@ pub fn generate_element_block(ctx: &mut CodegenContext, el: &ElementNode<'_>) {
             ctx.push("(");
 
             // Check for dynamic component (<component :is="..."> or <Component is="...">)
-            let is_dynamic = is_dynamic_component(el);
+            let is_dynamic = is_dynamic_component(el, ctx.source.as_str());
             let (dynamic_is, static_is) = if is_dynamic {
                 // Check for :is="..." (dynamic binding)
                 let dynamic = el.props.iter().find_map(|p| {
@@ -301,9 +279,8 @@ pub fn generate_element_block(ctx: &mut CodegenContext, el: &ElementNode<'_>) {
                 // Static is: resolveDynamicComponent("componentName")
                 ctx.use_helper(RuntimeHelper::ResolveDynamicComponent);
                 ctx.push(ctx.helper(RuntimeHelper::ResolveDynamicComponent));
-                // The parser decoded the value; escape it for the literal.
                 ctx.push("(\"");
-                ctx.push(&crate::codegen::helpers::escape_js_string(component_name));
+                ctx.push(&js_string_contents(component_name));
                 ctx.push("\")");
             } else if let Some(builtin) = is_builtin_component(el.tag) {
                 // Check for built-in components (Teleport, KeepAlive, Suspense)
@@ -317,17 +294,9 @@ pub fn generate_element_block(ctx: &mut CodegenContext, el: &ElementNode<'_>) {
             // Calculate patch flag and dynamic props for component
             // For dynamic components, skip the :is binding from patch flag calculation
             let (mut patch_flag, dynamic_props) = if is_dynamic {
-                calculate_element_patch_info_skip_is(
-                    el,
-                    ctx.options.binding_metadata.as_ref(),
-                    ctx.cache_handlers_in_current_scope(),
-                )
+                calculate_element_patch_info_skip_is(el, ctx)
             } else {
-                calculate_element_patch_info(
-                    el,
-                    ctx.options.binding_metadata.as_ref(),
-                    ctx.cache_handlers_in_current_scope(),
-                )
+                calculate_element_patch_info(el, ctx)
             };
 
             // For components with slot children, remove TEXT flag (1) since text is inside slot
@@ -365,7 +334,7 @@ pub fn generate_element_block(ctx: &mut CodegenContext, el: &ElementNode<'_>) {
                 if is_dynamic {
                     ctx.skip_is_prop = true;
                 }
-                generate_props(ctx, &el.props);
+                ctx.with_component_props(|ctx| generate_props(ctx, &el.props));
                 ctx.skip_is_prop = false;
             } else if !el.children.is_empty() || has_patch_info {
                 ctx.push(", null");
@@ -416,9 +385,7 @@ pub fn generate_element_block(ctx: &mut CodegenContext, el: &ElementNode<'_>) {
                     if i > 0 {
                         ctx.push(", ");
                     }
-                    ctx.push("\"");
-                    ctx.push(prop);
-                    ctx.push("\"");
+                    ctx.push_string_literal(prop);
                 }
                 ctx.push("]");
             }
@@ -458,27 +425,16 @@ pub fn generate_element_block(ctx: &mut CodegenContext, el: &ElementNode<'_>) {
                 }
                 ctx.push(", () => [");
                 ctx.indent();
-                let filtered: Vec<_> = el
-                    .children
-                    .iter()
-                    .filter(|c| !is_directive_comment(c))
-                    .collect();
-                for (i, child) in filtered.iter().enumerate() {
-                    if i > 0 {
-                        ctx.push(",");
-                    }
-                    ctx.newline();
-                    generate_node(ctx, child);
-                }
+                generate_slot_outlet_fallback(ctx, &el.children);
                 ctx.deindent();
                 ctx.newline();
-                ctx.push("])");
+                ctx.finish_slot_outlet("])", true, true);
             } else if has_slot_props {
                 ctx.push(", ");
                 generate_slot_outlet_props(ctx, el);
-                ctx.push(")");
+                ctx.finish_slot_outlet(")", false, true);
             } else {
-                ctx.push(")");
+                ctx.finish_slot_outlet(")", false, false);
             }
         }
         ElementType::Template => {

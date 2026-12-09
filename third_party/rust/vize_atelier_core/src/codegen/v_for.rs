@@ -6,7 +6,9 @@
 mod generate;
 pub(crate) mod helpers;
 mod item_props;
+pub(crate) mod match_scope;
 mod slot_outlet;
+mod template_children;
 
 use crate::steps::v_memo::{get_memo_exp, has_v_memo};
 use crate::{ForNode, RuntimeHelper, TemplateChildNode};
@@ -17,13 +19,9 @@ use super::{
 
 use generate::generate_for_item;
 use helpers::extract_for_params;
-use vize_s0::String;
-use vize_s0::ToCompactString;
-
-#[allow(unused_imports)]
-pub(crate) use helpers::{
-    extract_destructure_params, get_element_key, is_numeric_source, is_valid_ident, split_top_level,
-};
+pub(crate) use helpers::{get_element_key, is_numeric_source};
+use vize_l0::String;
+use vize_l0::ToCompactString;
 
 /// Generate for node
 pub fn generate_for(ctx: &mut CodegenContext, for_node: &ForNode<'_>) {
@@ -43,6 +41,10 @@ fn generate_for_inner(
     for_node: &ForNode<'_>,
     generate_fragment_key: Option<&dyn Fn(&mut CodegenContext)>,
 ) {
+    if for_node.parse_result.match_scope {
+        match_scope::generate_match_scope(ctx, for_node, &match_scope::generate_scope_body);
+        return;
+    }
     ctx.use_helper(RuntimeHelper::OpenBlock);
     ctx.use_helper(RuntimeHelper::CreateElementBlock);
     ctx.use_helper(RuntimeHelper::Fragment);
@@ -54,7 +56,7 @@ fn generate_for_inner(
     // Check if children have keys
     let has_key = for_node.children.iter().any(|child| {
         if let TemplateChildNode::Element(el) = child {
-            get_element_key(el).is_some()
+            !ctx.is_authored_call(el) && get_element_key(el).is_some()
         } else {
             false
         }
@@ -69,12 +71,10 @@ fn generate_for_inner(
         256 // UNKEYED_FRAGMENT
     };
 
-    ctx.push("(");
-    ctx.push_vnode_helper(RuntimeHelper::OpenBlock);
-    if is_stable {
-        ctx.push("(), ");
-    } else {
-        ctx.push("(true), ");
+    ctx.push_mapped("(", for_node.loc.span.start);
+    if !ctx.untracked_children {
+        ctx.push_vnode_helper(RuntimeHelper::OpenBlock);
+        ctx.push(if is_stable { "(), " } else { "(true), " });
     }
     ctx.push_vnode_helper(RuntimeHelper::CreateElementBlock);
     ctx.push("(");
@@ -120,21 +120,14 @@ fn generate_for_inner(
     ctx.add_slot_params(&callback_params);
 
     // Check if the single child has v-memo (v-for + v-memo optimization)
-    let child_memo_exp = if for_node.children.len() == 1 {
-        if let TemplateChildNode::Element(el) = &for_node.children[0] {
-            if has_v_memo(el) {
-                get_memo_exp(el)
-            } else {
-                None
-            }
-        } else {
-            None
+    let child_memo = match for_node.children.as_slice() {
+        [child @ TemplateChildNode::Element(el)] if has_v_memo(el) => {
+            get_memo_exp(el).map(|exp| (child, exp))
         }
-    } else {
-        None
+        _ => None,
     };
 
-    if let Some(memo_exp) = child_memo_exp {
+    if let Some((memo_child, memo_exp)) = child_memo {
         // v-for + v-memo: special optimized pattern
         // Register withMemo helper (needed by Vue runtime even though we don't call it directly)
         ctx.use_helper(RuntimeHelper::WithMemo);
@@ -159,7 +152,7 @@ fn generate_for_inner(
 
         // if (_cached && _cached.el && [_cached.key === key &&] _isMemoSame(_cached, _memo)) return _cached
         ctx.use_helper(RuntimeHelper::IsMemoSame);
-        let key_exp = if let TemplateChildNode::Element(el) = &for_node.children[0] {
+        let key_exp = if let TemplateChildNode::Element(el) = memo_child {
             get_element_key(el)
         } else {
             None
@@ -168,7 +161,15 @@ fn generate_for_inner(
         // The key comparison is only emitted when the item has an explicit key.
         if let Some(key) = key_exp {
             ctx.push("_cached.key === ");
+            let needs_parens = !matches!(key, crate::ExpressionNode::Simple(simple)
+                if simple.is_static || crate::steps::expression::is_event_handler_reference_node(simple));
+            if needs_parens {
+                ctx.push("(");
+            }
             generate_expression(ctx, key);
+            if needs_parens {
+                ctx.push(")");
+            }
             ctx.push(" && ");
         }
         ctx.push(ctx.helper(RuntimeHelper::IsMemoSame));
@@ -184,7 +185,7 @@ fn generate_for_inner(
 
         // Skip v-memo in generate_for_item since we handle it here
         ctx.skip_v_memo = true;
-        generate_for_item(ctx, &for_node.children[0], is_stable);
+        generate_for_item(ctx, memo_child, is_stable);
         ctx.skip_v_memo = false;
 
         ctx.in_v_for = prev_in_v_for;
@@ -227,8 +228,8 @@ fn generate_for_inner(
         ctx.in_v_for = true;
 
         // Generate child as block (not regular node)
-        if for_node.children.len() == 1 {
-            generate_for_item(ctx, &for_node.children[0], is_stable);
+        if let [only] = for_node.children.as_slice() {
+            generate_for_item(ctx, only, is_stable);
         } else {
             generate_children(ctx, &for_node.children);
         }

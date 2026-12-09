@@ -3,6 +3,9 @@
 //! Generates code for individual items within a v-for loop,
 //! including props merging, key handling, and block wrapping.
 
+mod single_prop;
+pub(super) use single_prop::generate_single_prop;
+
 use crate::{
     ElementNode, ElementType, ExpressionNode, PropNode, RuntimeHelper, TemplateChildNode,
     steps::v_memo::{get_memo_exp, has_v_memo},
@@ -17,7 +20,7 @@ use super::super::{
         has_custom_directives, has_vmodel_directive, has_vshow_directive,
     },
     expression::generate_expression,
-    helpers::{escape_js_string, is_builtin_component, to_valid_asset_identifier},
+    helpers::{is_builtin_component, js_string_contents, to_valid_asset_identifier},
     node::generate_node,
     patch_flag::{
         calculate_element_patch_info, calculate_element_patch_info_skip_is, patch_flag_name,
@@ -27,28 +30,31 @@ use super::super::{
 use super::helpers::{get_element_key, has_element_key, has_other_props, should_skip_prop};
 use super::item_props::{
     EventPropAction, event_prop_action, event_prop_sets, generate_event_prop_action,
-    is_for_item_segment_skip_prop, push_null_props_if_missing, strip_need_patch_for_v_for_item,
-    unwrap_template_single_element,
+    is_for_item_segment_skip_prop, item_requires_block, push_null_props_if_missing,
+    strip_need_patch_for_v_for_item, unwrap_template_single_element,
+    unwrap_template_sole_component,
 };
 use super::slot_outlet::generate_for_slot_outlet;
-use vize_s0::ToCompactString;
+use super::template_children::generate_template_for_children;
+use vize_l0::ToCompactString;
 
 /// Generate item for v-for (as block, not regular vnode)
 pub fn generate_for_item(ctx: &mut CodegenContext, node: &TemplateChildNode<'_>, is_stable: bool) {
     match node {
-        TemplateChildNode::Element(el) => {
-            let key_exp = get_element_key(el);
+        TemplateChildNode::Element(el) if !ctx.is_authored_call(el) => {
+            let (key_exp, el) = (get_element_key(el), unwrap_template_sole_component(el));
             let is_template = el.tag_type == ElementType::Template;
             let is_component = el.tag_type == ElementType::Component;
-            let is_dynamic = is_component && is_dynamic_component(el);
+            let is_dynamic = is_component && is_dynamic_component(el, ctx.source.as_str());
             let prev_skip_scope_id = ctx.skip_scope_id;
-            // Keep a keyed single child inside the per-row Fragment. The
+            // Citry: keep a keyed single child inside the per-row Fragment. The
             // template key identifies the row; the child key can independently
             // identify a lifecycle revision within that row.
             let unwrapped_child =
-                unwrap_template_single_element(el).filter(|child| !has_element_key(child));
+                unwrap_template_single_element(ctx, el).filter(|child| !has_element_key(child));
             let gen_is_template = is_template && unwrapped_child.is_none();
-            let directive_el = unwrapped_child.unwrap_or(el);
+            // A sole element under `<template v-for>` is the item root.
+            let item_el = unwrapped_child.unwrap_or(el);
 
             // Check for v-memo directive on for item (skip if already handled by v-for)
             let memo_exp = if !ctx.skip_v_memo && has_v_memo(el) {
@@ -65,21 +71,21 @@ pub fn generate_for_item(ctx: &mut CodegenContext, node: &TemplateChildNode<'_>,
                 ctx.push(", () => ");
             }
 
-            let has_custom_dirs = has_custom_directives(directive_el);
+            let has_custom_dirs = has_custom_directives(item_el);
             if has_custom_dirs {
                 ctx.use_helper(RuntimeHelper::WithDirectives);
                 ctx.push(ctx.helper(RuntimeHelper::WithDirectives));
                 ctx.push("(");
             }
 
-            let has_vmodel = has_vmodel_directive(directive_el) && !has_custom_dirs;
+            let has_vmodel = has_vmodel_directive(item_el) && !has_custom_dirs;
             if has_vmodel {
                 ctx.use_helper(RuntimeHelper::WithDirectives);
                 ctx.push(ctx.helper(RuntimeHelper::WithDirectives));
                 ctx.push("(");
             }
 
-            let has_vshow = has_vshow_directive(directive_el) && !has_vmodel && !has_custom_dirs;
+            let has_vshow = has_vshow_directive(item_el) && !has_vmodel && !has_custom_dirs;
             if has_vshow {
                 ctx.use_helper(RuntimeHelper::WithDirectives);
                 ctx.use_helper(RuntimeHelper::VShow);
@@ -89,14 +95,16 @@ pub fn generate_for_item(ctx: &mut CodegenContext, node: &TemplateChildNode<'_>,
 
             if el.tag_type == ElementType::Slot {
                 generate_for_slot_outlet(ctx, el);
-            } else if is_stable && !is_component {
+            } else if is_stable && !is_component && !item_requires_block(item_el) {
                 if gen_is_template {
                     ctx.use_helper(RuntimeHelper::OpenBlock);
                     ctx.use_helper(RuntimeHelper::CreateElementBlock);
                     ctx.use_helper(RuntimeHelper::Fragment);
                     ctx.push("(");
-                    ctx.push_vnode_helper(RuntimeHelper::OpenBlock);
-                    ctx.push("(), ");
+                    if !ctx.untracked_children {
+                        ctx.push_vnode_helper(RuntimeHelper::OpenBlock);
+                        ctx.push("(), ");
+                    }
                     ctx.push_vnode_helper(RuntimeHelper::CreateElementBlock);
                     ctx.push("(");
                     ctx.push(ctx.helper(RuntimeHelper::Fragment));
@@ -105,33 +113,19 @@ pub fn generate_for_item(ctx: &mut CodegenContext, node: &TemplateChildNode<'_>,
                     ctx.use_helper(RuntimeHelper::CreateElementVNode);
                     ctx.push_vnode_helper(RuntimeHelper::CreateElementVNode);
                     ctx.push("(\"");
-                    let node_el = unwrapped_child.unwrap_or(el);
-                    ctx.push(node_el.tag);
+                    ctx.push_tag(item_el);
                     ctx.push("\"");
                 }
 
                 // Props with key and all other props
-                let props_el = unwrapped_child.unwrap_or(el);
-                let emitted_props = generate_for_item_props(ctx, props_el, key_exp, is_dynamic);
+                let emitted_props = generate_for_item_props(ctx, item_el, key_exp, is_dynamic);
 
-                // Children
-                let children_el = unwrapped_child.unwrap_or(el);
+                let children_el = item_el;
                 if !children_el.children.is_empty() {
                     push_null_props_if_missing(ctx, emitted_props);
                     ctx.push(", ");
                     if gen_is_template {
-                        ctx.push("[");
-                        ctx.indent();
-                        for (i, child) in children_el.children.iter().enumerate() {
-                            if i > 0 {
-                                ctx.push(",");
-                            }
-                            ctx.newline();
-                            generate_node(ctx, child);
-                        }
-                        ctx.deindent();
-                        ctx.newline();
-                        ctx.push("]");
+                        generate_template_for_children(ctx, &children_el.children);
                     } else {
                         ctx.with_parent_namespace(child_namespace(children_el), |ctx| {
                             generate_children(ctx, &children_el.children);
@@ -142,12 +136,10 @@ pub fn generate_for_item(ctx: &mut CodegenContext, node: &TemplateChildNode<'_>,
                 if gen_is_template {
                     ctx.push(", 64 /* STABLE_FRAGMENT */");
                 } else {
-                    let (patch_flag, dynamic_props) = calculate_element_patch_info(
-                        children_el,
-                        ctx.options.binding_metadata.as_ref(),
-                        ctx.cache_handlers_in_current_scope(),
-                    );
-                    let patch_flag = strip_need_patch_for_v_for_item(patch_flag);
+                    // Not a block: NEED_PATCH is what keeps the item's ref,
+                    // vnode hooks and runtime directives patched.
+                    let (patch_flag, dynamic_props) =
+                        calculate_element_patch_info(children_el, ctx);
                     if children_el.children.is_empty()
                         && (patch_flag.is_some() || dynamic_props.is_some())
                     {
@@ -167,9 +159,7 @@ pub fn generate_for_item(ctx: &mut CodegenContext, node: &TemplateChildNode<'_>,
                             if i > 0 {
                                 ctx.push(", ");
                             }
-                            ctx.push("\"");
-                            ctx.push(prop);
-                            ctx.push("\"");
+                            ctx.push_string_literal(prop);
                         }
                         ctx.push("]");
                     }
@@ -184,8 +174,10 @@ pub fn generate_for_item(ctx: &mut CodegenContext, node: &TemplateChildNode<'_>,
                 // Dynamic list: wrap in block
                 ctx.use_helper(RuntimeHelper::OpenBlock);
                 ctx.push("(");
-                ctx.push_vnode_helper(RuntimeHelper::OpenBlock);
-                ctx.push("(), ");
+                if !ctx.untracked_children {
+                    ctx.push_vnode_helper(RuntimeHelper::OpenBlock);
+                    ctx.push("(), ");
+                }
 
                 if is_component {
                     // Component: use createBlock
@@ -222,7 +214,7 @@ pub fn generate_for_item(ctx: &mut CodegenContext, node: &TemplateChildNode<'_>,
                             ctx.use_helper(RuntimeHelper::ResolveDynamicComponent);
                             ctx.push(ctx.helper(RuntimeHelper::ResolveDynamicComponent));
                             ctx.push("(\"");
-                            ctx.push(name);
+                            ctx.push(&js_string_contents(name));
                             ctx.push("\")");
                         } else {
                             ctx.push("_component_component");
@@ -246,24 +238,23 @@ pub fn generate_for_item(ctx: &mut CodegenContext, node: &TemplateChildNode<'_>,
                     ctx.use_helper(RuntimeHelper::CreateElementBlock);
                     ctx.push_vnode_helper(RuntimeHelper::CreateElementBlock);
                     ctx.push("(\"");
-                    ctx.push(child_el.tag);
+                    ctx.push_tag(child_el);
                     ctx.push("\"");
                 } else {
                     // Regular element
                     ctx.use_helper(RuntimeHelper::CreateElementBlock);
                     ctx.push_vnode_helper(RuntimeHelper::CreateElementBlock);
                     ctx.push("(\"");
-                    ctx.push(el.tag);
+                    ctx.push_tag(el);
                     ctx.push("\"");
                 }
 
                 // Props with key and all other props
                 // For unwrapped template child, use child's props with template's key
-                let props_el = unwrapped_child.unwrap_or(el);
-                let emitted_props = generate_for_item_props(ctx, props_el, key_exp, is_dynamic);
+                let emitted_props = generate_for_item_props(ctx, item_el, key_exp, is_dynamic);
 
                 // Children
-                let children_el = unwrapped_child.unwrap_or(el);
+                let children_el = item_el;
                 // A component forwarding `v-slots` has slots without having any
                 // children of its own, so the slots argument is emitted on its
                 // own account rather than off the child list (#3467).
@@ -277,19 +268,7 @@ pub fn generate_for_item(ctx: &mut CodegenContext, node: &TemplateChildNode<'_>,
                         // "Non-function value encountered for default slot"
                         generate_slots(ctx, children_el);
                     } else if gen_is_template {
-                        // Template children are array
-                        ctx.push("[");
-                        ctx.indent();
-                        for (i, child) in children_el.children.iter().enumerate() {
-                            if i > 0 {
-                                ctx.push(",");
-                            }
-                            ctx.newline();
-                            generate_node(ctx, child);
-                        }
-                        ctx.deindent();
-                        ctx.newline();
-                        ctx.push("]");
+                        generate_template_for_children(ctx, &children_el.children);
                     } else if ctx.skip_v_memo {
                         // v-for + v-memo: force array form for children
                         if children_el.tag_type == ElementType::Element {
@@ -313,17 +292,9 @@ pub fn generate_for_item(ctx: &mut CodegenContext, node: &TemplateChildNode<'_>,
                 // Add patch flag
                 if is_component {
                     let (mut patch_flag, dynamic_props) = if is_dynamic {
-                        calculate_element_patch_info_skip_is(
-                            el,
-                            ctx.options.binding_metadata.as_ref(),
-                            ctx.cache_handlers_in_current_scope(),
-                        )
+                        calculate_element_patch_info_skip_is(el, ctx)
                     } else {
-                        calculate_element_patch_info(
-                            el,
-                            ctx.options.binding_metadata.as_ref(),
-                            ctx.cache_handlers_in_current_scope(),
-                        )
+                        calculate_element_patch_info(el, ctx)
                     };
                     // Remove TEXT flag for components with slot children (text is inside slot)
                     if has_slot_children(el)
@@ -335,7 +306,7 @@ pub fn generate_for_item(ctx: &mut CodegenContext, node: &TemplateChildNode<'_>,
                     // KeepAlive always gets DYNAMIC_SLOTS, and component
                     // slots inside v-for are dynamic by construction.
                     if matches!(el.tag, "KeepAlive" | "keep-alive")
-                        || (ctx.in_v_for && has_slot_children(el))
+                        || ((ctx.in_v_for || ctx.in_match_scope) && has_slot_children(el))
                         || has_dynamic_slots_flag(el, &ctx.source)
                     {
                         let dynamic_slots_flag = 1024;
@@ -365,9 +336,7 @@ pub fn generate_for_item(ctx: &mut CodegenContext, node: &TemplateChildNode<'_>,
                             if i > 0 {
                                 ctx.push(", ");
                             }
-                            ctx.push("\"");
-                            ctx.push(prop);
-                            ctx.push("\"");
+                            ctx.push_string_literal(prop);
                         }
                         ctx.push("]");
                     }
@@ -375,12 +344,8 @@ pub fn generate_for_item(ctx: &mut CodegenContext, node: &TemplateChildNode<'_>,
                     ctx.push(", 64 /* STABLE_FRAGMENT */");
                 } else if !ctx.skip_v_memo {
                     // Skip patch flags for v-memo elements (memo handles reactivity)
-                    let flag_el = unwrapped_child.unwrap_or(el);
-                    let (patch_flag, dynamic_props) = calculate_element_patch_info(
-                        flag_el,
-                        ctx.options.binding_metadata.as_ref(),
-                        ctx.cache_handlers_in_current_scope(),
-                    );
+                    let flag_el = item_el;
+                    let (patch_flag, dynamic_props) = calculate_element_patch_info(flag_el, ctx);
                     let patch_flag = strip_need_patch_for_v_for_item(patch_flag);
                     if flag_el.children.is_empty()
                         && (patch_flag.is_some() || dynamic_props.is_some())
@@ -401,9 +366,7 @@ pub fn generate_for_item(ctx: &mut CodegenContext, node: &TemplateChildNode<'_>,
                             if i > 0 {
                                 ctx.push(", ");
                             }
-                            ctx.push("\"");
-                            ctx.push(prop);
-                            ctx.push("\"");
+                            ctx.push_string_literal(prop);
                         }
                         ctx.push("]");
                     }
@@ -413,13 +376,13 @@ pub fn generate_for_item(ctx: &mut CodegenContext, node: &TemplateChildNode<'_>,
             }
 
             if has_custom_dirs {
-                generate_custom_directives_closing(ctx, directive_el);
+                generate_custom_directives_closing(ctx, item_el);
             }
             if has_vmodel {
-                generate_vmodel_closing(ctx, directive_el);
+                generate_vmodel_closing(ctx, item_el);
             }
             if has_vshow {
-                generate_vshow_closing(ctx, directive_el);
+                generate_vshow_closing(ctx, item_el);
             }
 
             // Close withMemo wrapper for v-for + v-memo
@@ -441,6 +404,26 @@ pub fn generate_for_item(ctx: &mut CodegenContext, node: &TemplateChildNode<'_>,
 
 /// Generate props for v-for item, including key and all other props
 pub(crate) fn generate_for_item_props(
+    ctx: &mut CodegenContext,
+    el: &ElementNode<'_>,
+    key_exp: Option<&ExpressionNode<'_>>,
+    skip_is_prop: bool,
+) -> bool {
+    // A native item root keeps uppercase event names as `on:` keys.
+    let plain = core::mem::replace(
+        &mut ctx.props_is_plain_element,
+        el.tag_type == ElementType::Element,
+    );
+    let emitted = if el.tag_type == ElementType::Component {
+        ctx.with_component_props(|ctx| for_item_props(ctx, el, key_exp, skip_is_prop))
+    } else {
+        for_item_props(ctx, el, key_exp, skip_is_prop)
+    };
+    ctx.props_is_plain_element = plain;
+    emitted
+}
+
+fn for_item_props(
     ctx: &mut CodegenContext,
     el: &ElementNode<'_>,
     key_exp: Option<&ExpressionNode<'_>>,
@@ -659,7 +642,7 @@ fn generate_for_item_props_merged(
     ctx: &mut CodegenContext,
     el: &ElementNode<'_>,
     key_exp: Option<&ExpressionNode<'_>>,
-    scope_id: &Option<vize_s0::String>,
+    scope_id: &Option<vize_l0::String>,
     has_vbind_spread: bool,
     has_von_spread: bool,
     skip_is_prop: bool,
@@ -685,7 +668,7 @@ fn generate_for_item_props_merged(
 
         flush_for_item_props_segment(
             ctx,
-            &el.props[seg_start..index],
+            el.props.get(seg_start..index).unwrap_or_default(),
             key_exp,
             scope_id,
             extra_pending,
@@ -704,13 +687,17 @@ fn generate_for_item_props_merged(
                 generate_expression(ctx, exp);
             }
         } else {
-            super::super::props::generate_von_object_exp(ctx, &el.props[index..=index]);
+            super::super::props::generate_von_object_exp(
+                ctx,
+                std::slice::from_ref(prop),
+                el.tag_type == ElementType::Element,
+            );
         }
     }
 
     flush_for_item_props_segment(
         ctx,
-        &el.props[seg_start..],
+        el.props.get(seg_start..).unwrap_or_default(),
         key_exp,
         scope_id,
         extra_pending,
@@ -725,7 +712,7 @@ fn flush_for_item_props_segment(
     ctx: &mut CodegenContext,
     props: &[PropNode<'_>],
     key_exp: Option<&ExpressionNode<'_>>,
-    scope_id: &Option<vize_s0::String>,
+    scope_id: &Option<vize_l0::String>,
     include_extra: bool,
     first_merge_arg: &mut bool,
     skip_is_prop: bool,
@@ -841,75 +828,4 @@ fn flush_for_item_props_segment(
     ctx.deindent();
     ctx.newline();
     ctx.push("}");
-}
-
-/// Generate a single prop (attribute or directive)
-pub(super) fn generate_single_prop(
-    ctx: &mut CodegenContext,
-    prop: &PropNode<'_>,
-    static_merge: super::super::props::StaticMerge<'_>,
-) {
-    match prop {
-        PropNode::Attribute(attr) => {
-            let ref_value = if attr.name == "ref" && ctx.options.inline {
-                attr.value.as_ref()
-            } else {
-                None
-            };
-            let ref_binding_type = ref_value.and_then(|v| {
-                ctx.options
-                    .binding_metadata
-                    .as_ref()
-                    .and_then(|m| m.bindings.get(v.content).copied())
-            });
-            let should_ref_runtime_binding = matches!(
-                ref_binding_type,
-                Some(
-                    crate::options::BindingType::SetupLet
-                        | crate::options::BindingType::SetupRef
-                        | crate::options::BindingType::SetupMaybeRef
-                )
-            );
-            let needs_ref_for = attr.name == "ref" && ctx.in_v_for;
-
-            if let (true, Some(ref_value)) = (should_ref_runtime_binding, ref_value) {
-                let ref_name = &ref_value.content;
-                if needs_ref_for {
-                    ctx.push("ref_for: true, ");
-                }
-                ctx.push("ref_key: \"");
-                ctx.push(ref_name);
-                ctx.push("\", ref: ");
-                ctx.push(ref_name);
-                return;
-            }
-
-            if needs_ref_for {
-                ctx.push("ref_for: true, ");
-            }
-            let needs_quotes = !super::super::helpers::is_valid_js_identifier(attr.name);
-            if needs_quotes {
-                ctx.push("\"");
-            }
-            ctx.push(attr.name);
-            if needs_quotes {
-                ctx.push("\"");
-            }
-            ctx.push(": ");
-            if let Some(value) = &attr.value {
-                if should_ref_runtime_binding {
-                    ctx.push(value.content);
-                } else {
-                    ctx.push("\"");
-                    ctx.push(&escape_js_string(value.content));
-                    ctx.push("\"");
-                }
-            } else {
-                ctx.push("\"\"");
-            }
-        }
-        PropNode::Directive(dir) => {
-            super::super::props::generate_directive_prop_with_static(ctx, dir, static_merge);
-        }
-    }
 }

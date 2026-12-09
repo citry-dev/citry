@@ -3,98 +3,97 @@
 //! Drives the top-level `generate()` entry point and computes the deduplicated,
 //! import-ranked helper list used to build the module preamble.
 
-use crate::{RootNode, RuntimeHelper, TemplateChildNode, options::CodegenOptions};
-use vize_s0::profile;
+use crate::{
+    RootNode, RuntimeHelper, TemplateChildNode,
+    options::{CodegenExperimentalOptions, CodegenOptions},
+};
+use vize_l0::{String, profile};
 
-use super::children::is_directive_comment;
+use super::children::{generate_child_refs_force_array, is_directive_comment};
 use super::context::{CodegenContext, CodegenResult, CodegenResultWithSections, CodegenSections};
 use super::element::generate_root_node;
 use super::generate::{collect_hoist_helpers, generate_hoists};
-use super::node::generate_node;
 use super::root::{
     generate_assets, generate_function_signature, generate_preamble_from_helpers,
     is_ignorable_root_text,
 };
 
-/// Generate code from root AST.
-pub fn generate(root: &RootNode<'_>, options: CodegenOptions) -> CodegenResult {
-    generate_with_sections_and_options(root, options, None, true, None).into_result()
-}
-
-/// Generate code with an explicit `mergeProps` policy.
-///
-/// This is an additive internal integration point for JSX Babel compatibility.
-/// Template compilation and existing callers continue through [`generate`],
-/// which always preserves Vue template compiler `mergeProps` behavior.
-#[doc(hidden)]
-pub fn generate_with_merge_props(
-    root: &RootNode<'_>,
-    options: CodegenOptions,
-    merge_props: bool,
-) -> CodegenResult {
-    generate_with_sections_and_options(root, options, None, merge_props, None).into_result()
-}
-
-/// Generate code while routing vnode creation through a caller-provided JSX
-/// factory expression instead of Vue's vnode/block helpers.
-pub fn generate_with_vnode_factory(
-    root: &RootNode<'_>,
-    options: CodegenOptions,
-    vnode_factory: &str,
-) -> CodegenResult {
-    generate_with_sections_and_options(root, options, Some(vnode_factory), true, None).into_result()
-}
-
-/// Generate code with optional custom vnode creation and `mergeProps` policy.
-///
-/// `source_text` overrides the loc-span slicing basis; JSX roots pass the
-/// module source their node spans index into (`RootNode::source` keeps the
-/// root element's slice for the source-map path).
-#[doc(hidden)]
-pub fn generate_with_vnode_factory_and_merge_props(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "codegen inputs remain explicit across the internal SFC environment boundary"
+)]
+pub(super) fn generate_with_sections_and_options(
     root: &RootNode<'_>,
     options: CodegenOptions,
     vnode_factory: Option<&str>,
     merge_props: bool,
     source_text: Option<&str>,
-) -> CodegenResult {
-    generate_with_sections_and_options(root, options, vnode_factory, merge_props, source_text)
-        .into_result()
-}
-
-/// Generate code from root AST and return emission-recorded section boundaries.
-pub fn generate_with_sections(
-    root: &RootNode<'_>,
-    options: CodegenOptions,
+    experimental_options: CodegenExperimentalOptions,
+    no_slotted: bool,
+    development: bool,
+    untracked_children: bool,
+    jsx_class: bool,
 ) -> CodegenResultWithSections {
-    generate_with_sections_and_options(root, options, None, true, None)
-}
-
-fn generate_with_sections_and_options(
-    root: &RootNode<'_>,
-    options: CodegenOptions,
-    vnode_factory: Option<&str>,
-    merge_props: bool,
-    source_text: Option<&str>,
-) -> CodegenResultWithSections {
-    let mut ctx =
-        CodegenContext::new_with_vnode_factory_and_merge_props(options, vnode_factory, merge_props);
+    let mut ctx = CodegenContext::new_with_vnode_factory_merge_props_and_experimentals(
+        options,
+        vnode_factory,
+        merge_props,
+        experimental_options,
+        no_slotted,
+    );
+    ctx.development = development;
+    ctx.untracked_children = untracked_children;
+    ctx.jsx_class = jsx_class;
     ctx.source = match source_text {
-        Some(text) => vize_s0::String::new(text),
+        Some(text) => vize_l0::String::new(text),
         None => root.source.into(),
     };
-    ctx.static_cache = ctx.options.inline || !root.hoists.is_empty();
-    let root_children: std::vec::Vec<&TemplateChildNode<'_>> = root
-        .children
-        .iter()
-        .filter(|child| !is_ignorable_root_text(child) && !is_directive_comment(child))
-        .collect();
+    let (preamble, map, sections) = generate_with_context(root, &mut ctx, root.source);
+    CodegenResultWithSections {
+        result: CodegenResult {
+            code: ctx.into_code(),
+            preamble,
+            map,
+        },
+        sections: Some(sections),
+    }
+}
 
-    // Generate function signature
+/// Emit the whole root with one actual transform/codegen context.
+pub(super) fn generate_with_context(
+    root: &RootNode<'_>,
+    ctx: &mut CodegenContext,
+    map_source: &str,
+) -> (String, Option<String>, CodegenSections) {
+    ctx.static_cache = ctx.options.inline | !root.hoists.is_empty();
+    // Edge whitespace is ignorable. An internal space stays a text VNode.
+    // Directive comments are dropped. One pass avoids shifting the vec.
+    let mut root_children: std::vec::Vec<&TemplateChildNode<'_>> = std::vec::Vec::new();
+    let mut seen_content = false;
+    let mut trailing_ws = 0usize;
+    for child in root.children.iter() {
+        if is_directive_comment(child) {
+            continue;
+        }
+        if is_ignorable_root_text(child) {
+            if seen_content {
+                root_children.push(child);
+                trailing_ws += 1;
+            }
+            continue;
+        }
+        seen_content = true;
+        trailing_ws = 0;
+        root_children.push(child);
+    }
+    root_children.truncate(root_children.len().saturating_sub(trailing_ws));
+
+    // Generate function signature, anchored at the template section start.
     crate::walk_probe::record_walk(crate::walk_probe::WalkStage::Codegen);
+    ctx.anchor(root.loc.span.start);
     profile!(
         "atelier.codegen.function_signature",
-        generate_function_signature(&mut ctx)
+        generate_function_signature(ctx)
     );
 
     // Generate body
@@ -102,48 +101,38 @@ fn generate_with_sections_and_options(
     ctx.newline();
 
     // Generate component/directive resolution
-    let assets_start = ctx.code.len();
-    profile!("atelier.codegen.assets", generate_assets(&mut ctx, root));
-    let assets_end = ctx.code.len();
+    let assets_start = ctx.code_len();
+    profile!("atelier.codegen.assets", generate_assets(ctx, root));
+    let assets_end = ctx.code_len();
 
     // Generate return statement
     ctx.push("return ");
-    let return_expr_start = ctx.code.len();
+    let return_expr_start = ctx.code_len();
 
     // Generate root node
     if root_children.is_empty() {
         ctx.push("null");
-    } else if root_children.len() == 1 {
+    } else if let [single] = root_children.as_slice() {
         // Single root child - wrap in block
-        profile!(
-            "atelier.codegen.root_node",
-            generate_root_node(&mut ctx, root_children[0])
-        );
+        profile!("atelier.codegen.root_node", generate_root_node(ctx, single));
     } else {
         // Multiple root children - wrap in fragment block
         ctx.use_helper(RuntimeHelper::OpenBlock);
         ctx.use_helper(RuntimeHelper::CreateElementBlock);
         ctx.use_helper(RuntimeHelper::Fragment);
         ctx.push("(");
-        ctx.push_vnode_helper(RuntimeHelper::OpenBlock);
-        ctx.push("(), ");
+        if !ctx.untracked_children {
+            ctx.push_vnode_helper(RuntimeHelper::OpenBlock);
+            ctx.push("(), ");
+        }
         ctx.push_vnode_helper(RuntimeHelper::CreateElementBlock);
         ctx.push("(");
         ctx.push(ctx.helper(RuntimeHelper::Fragment));
-        ctx.push(", null, [");
-        ctx.indent();
-        for (i, child) in root_children.iter().enumerate() {
-            if i > 0 {
-                ctx.push(",");
-            }
-            ctx.newline();
-            profile!(
-                "atelier.codegen.fragment_child",
-                generate_node(&mut ctx, child)
-            );
-        }
-        ctx.deindent();
-        ctx.newline();
+        ctx.push(", null, ");
+        profile!(
+            "atelier.codegen.fragment_children",
+            generate_child_refs_force_array(ctx, &root_children)
+        );
         // Vue tags a root fragment as DEV_ROOT_FRAGMENT when it wraps a single
         // real node plus comment siblings, so dev tooling treats it as a root.
         let non_comment_children = root_children
@@ -151,12 +140,12 @@ fn generate_with_sections_and_options(
             .filter(|child| !matches!(child, TemplateChildNode::Comment(_)))
             .count();
         if non_comment_children == 1 {
-            ctx.push("], 2112 /* STABLE_FRAGMENT, DEV_ROOT_FRAGMENT */))");
+            ctx.push(", 2112 /* STABLE_FRAGMENT, DEV_ROOT_FRAGMENT */))");
         } else {
-            ctx.push("], 64 /* STABLE_FRAGMENT */))");
+            ctx.push(", 64 /* STABLE_FRAGMENT */))");
         }
     }
-    let return_expr_end = ctx.code.len();
+    let return_expr_end = ctx.code_len();
 
     ctx.deindent();
     ctx.newline();
@@ -164,7 +153,7 @@ fn generate_with_sections_and_options(
 
     // Now generate preamble after we know all used helpers
     // Only include specific helpers from root.helpers that are known to be
-    // added during transform but not tracked during codegen (like Unref)
+    // added during transform but not tracked during codegen (Unref and IsRef)
     // We don't merge ALL root.helpers because transform may add helpers that
     // get optimized away during codegen (e.g., createElementVNode -> createElementBlock)
     let mut all_helpers: Vec<RuntimeHelper> = ctx.used_helpers.iter().collect();
@@ -172,12 +161,23 @@ fn generate_with_sections_and_options(
     if root.helpers.contains(&RuntimeHelper::Unref) {
         push_unique_helper(RuntimeHelper::Unref, &mut all_helpers, &mut all_helper_bits);
     }
+    if root.helpers.contains(&RuntimeHelper::IsRef) {
+        push_unique_helper(RuntimeHelper::IsRef, &mut all_helpers, &mut all_helper_bits);
+    }
     // Collect helpers from hoisted nodes - generate_hoists() takes &CodegenContext (immutable)
     // so helpers used in hoisted VNodes aren't tracked via use_helper(). Pre-scan them here.
     profile!(
         "atelier.codegen.collect_hoist_helpers",
         collect_hoist_helpers(root, &mut all_helpers)
     );
+    all_helpers.retain_mut(|helper| {
+        if let Some(effective) = ctx.child_value_helper(*helper) {
+            *helper = effective;
+            true
+        } else {
+            false
+        }
+    });
     all_helpers.retain(|helper| ctx.should_import_helper(*helper));
     all_helper_bits = retain_unique_helpers(&mut all_helpers);
 
@@ -195,7 +195,7 @@ fn generate_with_sections_and_options(
 
     let mut preamble = profile!(
         "atelier.codegen.preamble",
-        generate_preamble_from_helpers(&ctx, &ordered_helpers)
+        generate_preamble_from_helpers(ctx, &ordered_helpers)
     );
     let imports_len = preamble.len();
     if ctx.needs_open_block_shim() {
@@ -203,36 +203,27 @@ fn generate_with_sections_and_options(
     }
 
     // Generate hoisted variable declarations (appended to preamble)
-    let hoists_code = profile!("atelier.codegen.hoists", generate_hoists(&ctx, root));
+    let hoists_code = profile!("atelier.codegen.hoists", generate_hoists(ctx, root));
     if !hoists_code.is_empty() {
         preamble.push('\n');
         preamble.push_str(&hoists_code);
     }
 
-    // Assemble the source map (only populated when the `source_map` flag is on,
-    // in which case `take_map_builder` returns `Some`). Segments were recorded
-    // against byte offsets into `ctx.code` during emission, so resolve them
-    // against the final code buffer before it is moved out. The render `code`
-    // string itself is unchanged whether or not a map is produced.
-    let map = ctx.take_map_builder().map(|builder| {
-        let filename = ctx.options.filename.as_str();
-        builder.finish(ctx.code_as_str(), filename, root.source)
-    });
-
-    CodegenResultWithSections {
-        result: CodegenResult {
-            code: ctx.into_code(),
-            preamble,
-            map,
-        },
-        sections: Some(CodegenSections {
+    // Serialize the document's links (recorded only when the `source_map`
+    // flag is on) against the final code before it is moved out. The render
+    // `code` itself is unchanged whether or not a map is produced.
+    let map = ctx.source_map_with_authored_calls(map_source);
+    (
+        preamble,
+        map,
+        CodegenSections {
             imports_len,
             assets_start,
             assets_end,
             return_expr_start,
             return_expr_end,
-        }),
-    }
+        },
+    )
 }
 
 fn retain_unique_helpers(helpers: &mut Vec<RuntimeHelper>) -> u128 {

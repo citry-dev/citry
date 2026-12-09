@@ -1,18 +1,17 @@
 //! AST traversal functions for template transformation.
 
+mod removal;
+
 use crate::steps::v_slot::{get_slot_name, get_slot_prop_names, get_slot_props_string};
-use crate::{
-    ElementNode, ElementType, ExpressionNode, ForNode, IfBranchNode, PropNode, RuntimeHelper,
-    TemplateChildNode,
-};
-use vize_s0::{ensure_sufficient_stack, profile};
+use crate::{ElementNode, ElementType, ExpressionNode, PropNode, RuntimeHelper, TemplateChildNode};
+use vize_l0::{Vec, ensure_sufficient_stack, profile};
 
 use super::element::{transform_element, transform_interpolation};
 use super::structural::{
-    StructuralDirectiveKind, take_structural_directive, transform_v_for,
+    MATCH_SCOPE_RAW_NAME, StructuralDirectiveKind, take_structural_directive, transform_for_scope,
     transform_v_if_with_directive,
 };
-use super::{ExitFns, ParentNode, TransformContext};
+use super::{ExitFns, TransformContext};
 
 fn enter_v_slot_scope_if_needed<'a>(ctx: &mut TransformContext<'a>, el: &ElementNode<'a>) -> bool {
     if el.children.is_empty() || (el.tag_type != ElementType::Component && el.tag != "template") {
@@ -46,28 +45,34 @@ fn enter_v_slot_scope_if_needed<'a>(ctx: &mut TransformContext<'a>, el: &Element
     false
 }
 
-/// Traverse children of a parent node
-pub fn traverse_children<'a>(ctx: &mut TransformContext<'a>, parent: ParentNode<'a>) {
+/// Traverse the children of a parent node.
+///
+/// Each child is lent to [`traverse_node`] together with the siblings before
+/// it, split from the same vector, so a `v-else` can join the `v-if` before it
+/// while the borrow checker keeps the two borrows apart.
+pub fn traverse_children<'a>(
+    ctx: &mut TransformContext<'a>,
+    children: &mut Vec<'a, TemplateChildNode<'a>>,
+) {
     let mut i = 0;
 
-    while i < parent.children_mut().len() {
-        ctx.grandparent = ctx.parent;
-        ctx.parent = Some(parent);
+    while i < children.len() {
         ctx.child_index = i;
         ctx.reset_node_removed();
 
+        if let Some((before, rest)) = children.split_at_mut_checked(i)
+            && let Some(node) = rest.first_mut()
         {
-            let children = parent.children_mut();
-            traverse_node(ctx, &mut children[i]);
+            traverse_node(ctx, before, node);
         }
 
-        let node_removed = ctx.was_node_removed();
+        let node_removed_from = ctx.node_removed_from;
         ctx.reset_node_removed();
 
-        if node_removed {
-            let children = parent.children_mut();
+        if let Some(from) = node_removed_from {
             if i < children.len() {
                 children.remove(i);
+                removal::remove_branch_whitespace(children, &mut i, from);
             }
         } else {
             i += 1;
@@ -82,18 +87,52 @@ pub fn traverse_children<'a>(ctx: &mut TransformContext<'a>, parent: ParentNode<
 /// call depth here follows template nesting depth. The guard moves the descent
 /// onto a fresh stack before the thread stack runs out, because a stack overflow
 /// aborts the process instead of producing a diagnostic
-/// (`vize_s0::recursion`).
-pub fn traverse_node<'a>(ctx: &mut TransformContext<'a>, node: &mut TemplateChildNode<'a>) {
+/// (`vize_l0::recursion`).
+/// `before` holds the siblings that precede `node` in its parent.
+pub fn traverse_node<'a>(
+    ctx: &mut TransformContext<'a>,
+    before: &mut [TemplateChildNode<'a>],
+    node: &mut TemplateChildNode<'a>,
+) {
     crate::walk_probe::record_visit(crate::walk_probe::WalkStage::Transform);
-    ensure_sufficient_stack(|| traverse_node_guarded(ctx, node));
+    ensure_sufficient_stack(|| traverse_node_guarded(ctx, before, node));
 }
 
-fn traverse_node_guarded<'a>(ctx: &mut TransformContext<'a>, node: &mut TemplateChildNode<'a>) {
+fn traverse_node_guarded<'a>(
+    ctx: &mut TransformContext<'a>,
+    before: &mut [TemplateChildNode<'a>],
+    node: &mut TemplateChildNode<'a>,
+) {
+    // Leaves cannot own structural directives, children, or exit callbacks. Keep
+    // their expression/scope work, but avoid constructing and dropping an empty
+    // callback list for every interpolation, text node, and comment.
+    match node {
+        TemplateChildNode::Interpolation(interp) => {
+            profile!(
+                "atelier.transform.interpolation",
+                transform_interpolation(ctx, interp)
+            );
+            return;
+        }
+        TemplateChildNode::Text(_) => {
+            ctx.helper(RuntimeHelper::CreateText);
+            return;
+        }
+        TemplateChildNode::Comment(_) => {
+            ctx.helper(RuntimeHelper::CreateComment);
+            return;
+        }
+        _ => {}
+    }
+
     // Collect exit functions from transforms
     let mut exit_fns = ExitFns::new();
 
-    // Check structural directives before storing the current-node pointer so
-    // the `Element` borrow ends before structural transforms replace the slot.
+    // Read structural directives first so the `Element` borrow ends before a
+    // structural transform replaces the slot.
+    let match_scope = matches!(node, TemplateChildNode::Element(el) if el.props.iter().any(
+        |prop| matches!(prop, PropNode::Directive(dir) if dir.raw_name == Some(MATCH_SCOPE_RAW_NAME))
+    ));
     let structural_result = if let TemplateChildNode::Element(el) = node {
         profile!(
             "atelier.transform.check_structural",
@@ -102,8 +141,6 @@ fn traverse_node_guarded<'a>(ctx: &mut TransformContext<'a>, node: &mut Template
     } else {
         None
     };
-
-    ctx.current_node = Some(node as *mut _);
 
     if let Some((directive_kind, exp, directive_loc)) = structural_result {
         // Handle the structural directive
@@ -116,7 +153,8 @@ fn traverse_node_guarded<'a>(ctx: &mut TransformContext<'a>, node: &mut Template
                         directive_kind,
                         exp.as_ref(),
                         &directive_loc,
-                        true
+                        None,
+                        node
                     )
                 ) {
                     exit_fns.extend(exits);
@@ -130,7 +168,8 @@ fn traverse_node_guarded<'a>(ctx: &mut TransformContext<'a>, node: &mut Template
                         directive_kind,
                         exp.as_ref(),
                         &directive_loc,
-                        false
+                        Some(before),
+                        node
                     )
                 ) {
                     exit_fns.extend(exits);
@@ -139,102 +178,107 @@ fn traverse_node_guarded<'a>(ctx: &mut TransformContext<'a>, node: &mut Template
             StructuralDirectiveKind::For => {
                 if let Some(exits) = profile!(
                     "atelier.transform.v_for",
-                    transform_v_for(ctx, exp.as_ref())
+                    transform_for_scope(ctx, exp.as_ref(), match_scope, node)
                 ) {
                     exit_fns.extend(exits);
                 }
             }
         }
 
-        // If node was replaced (e.g., by v-if transform), we need to traverse the new node
-        if let Some(current_ptr) = ctx.current_node {
-            // SAFETY: `ctx.current_node` points at the child slot currently owned
-            // by the traversal loop. Structural transforms may replace that slot,
-            // but they do not retain another mutable reference to it.
-            let current = unsafe { &mut *current_ptr };
-            match current {
-                TemplateChildNode::If(if_node) => {
-                    // Traverse if branches that were just created
-                    for i in 0..if_node.branches.len() {
-                        let branch_ptr = &mut if_node.branches[i] as *mut IfBranchNode<'a>;
-                        profile!(
-                            "atelier.transform.traverse_v_if_branch",
-                            traverse_children(ctx, ParentNode::IfBranch(branch_ptr))
-                        );
-                    }
-                    // Run exit functions and return early
-                    for exit_fn in exit_fns.into_iter().rev() {
-                        profile!("atelier.transform.exit_fn", exit_fn(ctx));
-                    }
-                    return;
-                }
-                TemplateChildNode::For(for_node) => {
-                    // Enter v-for scope with aliases
-                    let value = for_node.value_alias.as_ref().and_then(|e| {
-                        if let ExpressionNode::Simple(exp) = e {
-                            Some(exp.content)
-                        } else {
-                            None
-                        }
-                    });
-                    let key = for_node.key_alias.as_ref().and_then(|e| {
-                        if let ExpressionNode::Simple(exp) = e {
-                            Some(exp.content)
-                        } else {
-                            None
-                        }
-                    });
-                    let index = for_node.object_index_alias.as_ref().and_then(|e| {
-                        if let ExpressionNode::Simple(exp) = e {
-                            Some(exp.content)
-                        } else {
-                            None
-                        }
-                    });
-                    let compound_source;
-                    let source = match &for_node.source {
-                        ExpressionNode::Simple(exp) => exp.content,
-                        ExpressionNode::Compound(c) => {
-                            compound_source =
-                                crate::entity::authored_expression_text(ctx.source, c.loc.span);
-                            compound_source.as_str()
-                        }
-                    };
-                    ctx.enter_v_for_scope(value, key, index, source);
-
-                    // Traverse for children
-                    let for_ptr = for_node.as_mut() as *mut ForNode<'a>;
-                    profile!(
-                        "atelier.transform.traverse_v_for_children",
-                        traverse_children(ctx, ParentNode::For(for_ptr))
-                    );
-
-                    // Exit v-for scope
-                    ctx.exit_scope();
-
-                    // Add helpers
-                    ctx.helper(RuntimeHelper::RenderList);
-                    ctx.helper(RuntimeHelper::Fragment);
-
-                    // Run exit functions and return early
-                    for exit_fn in exit_fns.into_iter().rev() {
-                        profile!("atelier.transform.exit_fn", exit_fn(ctx));
-                    }
-                    return;
-                }
-                TemplateChildNode::Element(el) => {
-                    // Still an element, process it
-                    if let Some(exits) =
-                        profile!("atelier.transform.element", transform_element(ctx, el))
-                    {
-                        exit_fns.extend(exits);
-                    }
-                }
-                _ => {}
-            }
-        } else {
-            // Node was removed, return early
+        // A `v-else` joined the `v-if` before it: its slot is removed.
+        if ctx.was_node_removed() {
             return;
+        }
+        // The transform may have replaced the slot (`v-if`, `v-for`), so
+        // traverse the node it now holds.
+        match node {
+            TemplateChildNode::If(if_node) => {
+                // Traverse if branches that were just created
+                for branch in if_node.branches.iter_mut() {
+                    profile!(
+                        "atelier.transform.traverse_v_if_branch",
+                        traverse_children(ctx, &mut branch.children)
+                    );
+                }
+                // Run exit functions and return early
+                for exit_fn in exit_fns.into_iter().rev() {
+                    profile!("atelier.transform.exit_fn", exit_fn(ctx));
+                }
+                return;
+            }
+            TemplateChildNode::For(for_node) => {
+                // Enter v-for scope with aliases
+                let value = for_node.value_alias.as_ref().and_then(|e| {
+                    if let ExpressionNode::Simple(exp) = e {
+                        Some(exp.content)
+                    } else {
+                        None
+                    }
+                });
+                let key = for_node.key_alias.as_ref().and_then(|e| {
+                    if let ExpressionNode::Simple(exp) = e {
+                        Some(exp.content)
+                    } else {
+                        None
+                    }
+                });
+                let index = for_node.object_index_alias.as_ref().and_then(|e| {
+                    if let ExpressionNode::Simple(exp) = e {
+                        Some(exp.content)
+                    } else {
+                        None
+                    }
+                });
+                let compound_source;
+                let source = match &for_node.source {
+                    ExpressionNode::Simple(exp) => exp.content,
+                    ExpressionNode::Compound(c) => {
+                        // Read back from the source and decoded as Vue reads it (see `entity`).
+                        compound_source =
+                            crate::entity::authored_expression_text(ctx.source, c.loc.span);
+                        compound_source.as_str()
+                    }
+                };
+                ctx.enter_v_for_scope_with_names(
+                    value,
+                    key,
+                    index,
+                    source,
+                    [
+                        for_node.value_alias.as_ref().and_then(alias_names),
+                        for_node.key_alias.as_ref().and_then(alias_names),
+                        for_node.object_index_alias.as_ref().and_then(alias_names),
+                    ],
+                );
+
+                // Traverse for children
+                profile!(
+                    "atelier.transform.traverse_v_for_children",
+                    traverse_children(ctx, &mut for_node.children)
+                );
+
+                // Exit v-for scope
+                ctx.exit_scope();
+
+                // Add helpers
+                ctx.helper(RuntimeHelper::RenderList);
+                ctx.helper(RuntimeHelper::Fragment);
+
+                // Run exit functions and return early
+                for exit_fn in exit_fns.into_iter().rev() {
+                    profile!("atelier.transform.exit_fn", exit_fn(ctx));
+                }
+                return;
+            }
+            TemplateChildNode::Element(el) => {
+                // Still an element, process it
+                if let Some(exits) =
+                    profile!("atelier.transform.element", transform_element(ctx, el))
+                {
+                    exit_fns.extend(exits);
+                }
+            }
+            _ => {}
         }
     } else {
         // Apply node transforms based on node type
@@ -246,25 +290,12 @@ fn traverse_node_guarded<'a>(ctx: &mut TransformContext<'a>, node: &mut Template
                     exit_fns.extend(exits);
                 }
             }
-            TemplateChildNode::Interpolation(interp) => {
-                profile!(
-                    "atelier.transform.interpolation",
-                    transform_interpolation(ctx, interp)
-                );
-            }
-            TemplateChildNode::Text(_) => {
-                ctx.helper(RuntimeHelper::CreateText);
-            }
-            TemplateChildNode::Comment(_) => {
-                ctx.helper(RuntimeHelper::CreateComment);
-            }
             TemplateChildNode::If(if_node) => {
                 // Traverse if branches
-                for i in 0..if_node.branches.len() {
-                    let branch_ptr = &mut if_node.branches[i] as *mut IfBranchNode<'a>;
+                for branch in if_node.branches.iter_mut() {
                     profile!(
                         "atelier.transform.traverse_v_if_branch",
-                        traverse_children(ctx, ParentNode::IfBranch(branch_ptr))
+                        traverse_children(ctx, &mut branch.children)
                     );
                 }
             }
@@ -295,18 +326,28 @@ fn traverse_node_guarded<'a>(ctx: &mut TransformContext<'a>, node: &mut Template
                 let source = match &for_node.source {
                     ExpressionNode::Simple(exp) => exp.content,
                     ExpressionNode::Compound(c) => {
+                        // Read back from the source and decoded as Vue reads it (see `entity`).
                         compound_source =
                             crate::entity::authored_expression_text(ctx.source, c.loc.span);
                         compound_source.as_str()
                     }
                 };
-                ctx.enter_v_for_scope(value, key, index, source);
+                ctx.enter_v_for_scope_with_names(
+                    value,
+                    key,
+                    index,
+                    source,
+                    [
+                        for_node.value_alias.as_ref().and_then(alias_names),
+                        for_node.key_alias.as_ref().and_then(alias_names),
+                        for_node.object_index_alias.as_ref().and_then(alias_names),
+                    ],
+                );
 
                 // Traverse for children
-                let for_ptr = for_node.as_mut() as *mut ForNode<'a>;
                 profile!(
                     "atelier.transform.traverse_v_for_children",
-                    traverse_children(ctx, ParentNode::For(for_ptr))
+                    traverse_children(ctx, &mut for_node.children)
                 );
 
                 // Exit v-for scope
@@ -325,10 +366,9 @@ fn traverse_node_guarded<'a>(ctx: &mut TransformContext<'a>, node: &mut Template
         && !el.children.is_empty()
     {
         let entered_slot_scope = enter_v_slot_scope_if_needed(ctx, el);
-        let el_ptr = el.as_mut() as *mut ElementNode<'a>;
         profile!(
             "atelier.transform.traverse_element_children",
-            traverse_children(ctx, ParentNode::Element(el_ptr))
+            traverse_children(ctx, &mut el.children)
         );
         if entered_slot_scope {
             ctx.exit_scope();
@@ -336,8 +376,66 @@ fn traverse_node_guarded<'a>(ctx: &mut TransformContext<'a>, node: &mut Template
     }
 
     // Call exit functions in reverse order
-    ctx.current_node = Some(node as *mut _);
     for exit_fn in exit_fns.into_iter().rev() {
         profile!("atelier.transform.exit_fn", exit_fn(ctx));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{TransformOptions, parser::parse};
+    use vize_l0::Allocator;
+
+    #[test]
+    fn leaf_fast_path_preserves_helpers_and_scopes() {
+        for vapor in [false, true] {
+            let allocator = Allocator::new();
+            let source = "text<!--comment-->{{ item }}{{ outer }}";
+            let (mut root, errors) = parse(&allocator, source);
+            assert!(errors.is_empty());
+            let mut ctx = TransformContext::new(
+                &allocator,
+                source,
+                TransformOptions {
+                    prefix_identifiers: true,
+                    vapor,
+                    ..Default::default()
+                },
+            );
+            ctx.enter_v_for_scope(Some("item"), None, None, "items");
+
+            traverse_children(&mut ctx, &mut root.children);
+
+            assert!(ctx.errors.is_empty());
+            assert_eq!(ctx.helpers.count(RuntimeHelper::CreateText), 1);
+            assert_eq!(ctx.helpers.count(RuntimeHelper::CreateComment), 1);
+            assert_eq!(ctx.helpers.count(RuntimeHelper::ToDisplayString), 2);
+            assert_eq!(
+                ctx.helpers.iter().collect::<std::vec::Vec<_>>(),
+                [
+                    RuntimeHelper::CreateText,
+                    RuntimeHelper::CreateComment,
+                    RuntimeHelper::ToDisplayString,
+                ]
+            );
+            let mut expressions = std::vec::Vec::new();
+            for node in root.children.iter_mut() {
+                if let TemplateChildNode::Interpolation(interp) = node {
+                    let ExpressionNode::Simple(exp) = &interp.content else {
+                        panic!("expected a simple interpolation expression");
+                    };
+                    expressions.push((exp.content, exp.loc.span.slice(source)));
+                }
+            }
+            assert_eq!(expressions, [("item", "item"), ("_ctx.outer", "outer")]);
+        }
+    }
+}
+
+fn alias_names<'n, 'a>(expression: &'n ExpressionNode<'a>) -> Option<&'n [&'a str]> {
+    match expression {
+        ExpressionNode::Simple(node) => node.retained_parameter_names(),
+        _ => None,
     }
 }

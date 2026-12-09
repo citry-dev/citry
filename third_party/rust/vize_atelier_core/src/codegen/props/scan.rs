@@ -1,12 +1,11 @@
 //! Single-pass prop metadata collection for code generation.
 
-use crate::options::BindingType;
 use crate::{DirectiveNode, ExpressionNode, PropNode};
 
 use super::super::context::CodegenContext;
 use super::directives::is_supported_directive;
-use super::events::get_von_event_key;
-use vize_s0::{FxHashMap, String};
+use super::events::{get_von_event_key, is_component_method_handler, needs_von_handler_cache};
+use vize_l0::{FxHashMap, String};
 
 #[derive(Default)]
 pub(super) struct EventNameCounts {
@@ -127,8 +126,14 @@ impl<'props> PropsScan<'props> {
             // keeps a lone `v-bind="obj"` on the same element on the
             // normalizeProps(guardReactiveProps()) fast path instead of forcing
             // mergeProps (matching @vue/compiler-dom).
-            if visible {
+            let supported = visible
+                && match prop {
+                    PropNode::Attribute(_) => true,
+                    PropNode::Directive(dir) => is_supported_directive(dir),
+                };
+            if supported {
                 scan.observe_other_prop(prop);
+                scan.visible_prop_count += 1;
             }
 
             match prop {
@@ -150,10 +155,6 @@ impl<'props> PropsScan<'props> {
                             scan.visible_style_attrs += 1;
                         }
                     }
-
-                    if visible {
-                        scan.visible_prop_count += 1;
-                    }
                 }
                 PropNode::Directive(dir) => {
                     // Record source ordering of the first dynamic :class/:style
@@ -171,9 +172,6 @@ impl<'props> PropsScan<'props> {
                         }
                     }
                     scan.observe_directive(ctx, dir);
-                    if visible && is_supported_directive(dir) {
-                        scan.visible_prop_count += 1;
-                    }
                 }
             }
         }
@@ -184,6 +182,12 @@ impl<'props> PropsScan<'props> {
     #[inline]
     pub(super) fn needs_normalize(&self) -> bool {
         self.has_dynamic_vmodel || self.has_dynamic_key
+    }
+
+    /// A dynamic `class` with no static class merged into it.
+    #[inline]
+    pub(super) fn has_lone_dynamic_class(&self) -> bool {
+        self.has_dynamic_class && self.static_merge().class.is_none()
     }
 
     #[inline]
@@ -216,6 +220,7 @@ impl<'props> PropsScan<'props> {
         self.visible_count(has_scope_id) > 1 || self.has_normalizer || self.has_inline_handler
     }
 
+    /// Observe a visible prop codegen supports.
     fn observe_other_prop<'ast>(&mut self, prop: &PropNode<'ast>) {
         if self.has_other {
             return;
@@ -224,11 +229,7 @@ impl<'props> PropsScan<'props> {
         self.has_other = match prop {
             PropNode::Attribute(_) => true,
             PropNode::Directive(dir) => {
-                if (dir.name == "bind" || dir.name == "on") && dir.arg.is_none() {
-                    false
-                } else {
-                    is_supported_directive(dir)
-                }
+                dir.arg.is_some() || (dir.name != "bind" && dir.name != "on")
             }
         };
     }
@@ -291,10 +292,11 @@ fn is_is_prop(prop: &PropNode<'_>) -> bool {
 }
 
 fn has_inline_handler(ctx: &CodegenContext, dir: &DirectiveNode<'_>) -> bool {
-    if ctx.cache_handlers_in_current_scope()
-        && dir.exp.is_some()
-        && !is_setup_const_handler(ctx, dir)
-    {
+    let expression = dir
+        .exp
+        .as_ref()
+        .filter(|expression| !crate::steps::expression::is_empty_dynamic_expression(expression));
+    if expression.is_some() && needs_von_handler_cache(ctx, dir) {
         return true;
     }
 
@@ -305,35 +307,19 @@ fn has_inline_handler(ctx: &CodegenContext, dir: &DirectiveNode<'_>) -> bool {
         return true;
     }
 
-    dir.exp.as_ref().is_some_and(|exp| {
+    expression.is_some_and(|exp| {
         if let ExpressionNode::Simple(simple) = exp {
-            let content = simple.content;
-            content.contains('(')
-                || content.contains('+')
-                || content.contains('-')
-                || content.contains('=')
-                || content.contains(' ')
+            // Vue keeps an authored identifier a simple expression even when
+            // it reads `_unref(fn)`; any other reference becomes compound.
+            if is_component_method_handler(ctx, dir) {
+                return !crate::steps::is_simple_identifier(simple.loc.span.slice(&ctx.source));
+            }
+            simple
+                .content
+                .bytes()
+                .any(|byte| matches!(byte, b'(' | b'+' | b'-' | b'=' | b' '))
         } else {
             false
         }
-    })
-}
-
-fn is_setup_const_handler(ctx: &CodegenContext, dir: &DirectiveNode<'_>) -> bool {
-    dir.exp.as_ref().is_some_and(|exp| {
-        if let ExpressionNode::Simple(simple) = exp
-            && !simple.is_static
-        {
-            let content = simple.content.trim();
-            if crate::steps::is_simple_identifier(content) {
-                return ctx
-                    .options
-                    .binding_metadata
-                    .as_ref()
-                    .and_then(|metadata| metadata.bindings.get(content))
-                    .is_some_and(|binding| *binding == BindingType::SetupConst);
-            }
-        }
-        false
     })
 }

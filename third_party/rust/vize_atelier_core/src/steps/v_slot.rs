@@ -2,7 +2,7 @@
 //!
 //! Transforms v-slot (# shorthand) directives for slot content.
 
-use vize_s0::{String, ensure_sufficient_stack};
+use vize_l0::{String, ensure_sufficient_stack};
 
 use crate::lane::TransformContext;
 use crate::{
@@ -60,10 +60,11 @@ pub fn get_slot_props_string(dir: &DirectiveNode<'_>, source: &str) -> Option<St
     })
 }
 
-pub fn get_slot_prop_names(dir: &DirectiveNode<'_>, source: &str) -> Vec<String> {
-    get_slot_props_string(dir, source)
-        .map(|pattern| extract_slot_prop_names(pattern.as_str()))
-        .unwrap_or_default()
+pub fn get_slot_prop_names(dir: &DirectiveNode<'_>, _source: &str) -> Vec<String> {
+    match &dir.exp {
+        Some(ExpressionNode::Simple(node)) => params::retained_slot_prop_names(node),
+        _ => Vec::new(),
+    }
 }
 
 /// Check if slot is dynamic (has dynamic name)
@@ -107,7 +108,7 @@ fn has_implicit_child(child: &TemplateChildNode<'_>) -> bool {
 }
 
 /// Guarded: `v-if`/`v-for` nodes nest, so this descends once per nesting level
-/// and its depth is bounded by the input (`vize_s0::recursion`).
+/// and its depth is bounded by the input (`vize_l0::recursion`).
 fn any_implicit_child(children: &[TemplateChildNode<'_>]) -> bool {
     ensure_sufficient_stack(|| children.iter().any(has_implicit_child))
 }

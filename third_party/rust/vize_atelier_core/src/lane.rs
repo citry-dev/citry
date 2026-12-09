@@ -5,27 +5,32 @@
 mod context;
 pub mod element;
 mod extensions;
+mod frozen;
 mod options;
 pub mod patterned_template;
+mod script_tables;
 pub mod structural;
 mod structural_keys;
-pub mod traverse;
+pub(crate) mod traverse;
 
-use vize_croquis::{Croquis, ScopeChain};
-use vize_s0::{Allocator, Box, SmallVec, String, Vec, interner::Interner, profile};
+use vize_croquis::ScopeChain;
+use vize_l0::{Allocator, Box, SmallVec, Span, String, Vec, interner::Interner, profile};
 
 use crate::errors::CompilerError;
 use crate::options::TransformOptions;
 use crate::runtime_helpers::RuntimeHelpers;
 use crate::{
-    CacheExpression, DirectiveNode, ElementNode, ForNode, IfBranchNode, IfNode, JsChildNode,
-    PropNode, RootNode, RuntimeHelper, TemplateChildNode,
+    CacheExpression, DirectiveNode, ElementNode, JsChildNode, PropNode, RootNode, RuntimeHelper,
+    TemplateChildNode,
 };
 
+#[doc(hidden)]
+pub use frozen::transform_with_frozen_elements;
 pub(crate) use options::{JsxTransformCompat, TransformLaneOptions};
+pub use script_tables::{ReactiveSource, ScriptTables};
 use traverse::traverse_children;
 
-#[allow(deprecated)]
+#[expect(deprecated, reason = "kept exported until removal")]
 pub use extensions::{
     transform_with_custom_elements_and_template_syntax_quirks_and_hoisted_scope_id,
     transform_with_hoisted_scope_id, transform_with_jsx_compatibility,
@@ -61,7 +66,33 @@ pub struct DirectiveTransformResult<'a> {
 pub type StructuralDirectiveTransform<'a> =
     fn(&mut TransformContext<'a>, &mut ElementNode<'a>, &DirectiveNode<'a>) -> Option<ExitFn<'a>>;
 
-/// Transform context for AST traversal
+/// Transform context for AST traversal.
+///
+/// The context holds no cursor into the tree. Traversal lends each transform
+/// the child slot it visits, and a `v-else` branch the siblings before it, as
+/// `&mut` borrows of disjoint parts of the parent's children, so the borrow
+/// checker proves that no two mutable paths to one node are live.
+///
+/// Internal traversal entries are not part of the public API:
+///
+/// ```compile_fail
+/// use vize_atelier_core::lane::traverse::traverse_children;
+/// ```
+///
+/// ```compile_fail
+/// use vize_atelier_core::lane::traverse::traverse_node;
+/// ```
+///
+/// An independently created context starts outside any tree:
+///
+/// ```
+/// use vize_atelier_core::{Allocator, TransformContext, TransformOptions};
+/// let allocator = Allocator::default();
+/// let mut context = TransformContext::new(&allocator, "", TransformOptions::default());
+/// assert!(!context.was_node_removed());
+/// context.remove_node();
+/// assert!(context.was_node_removed());
+/// ```
 pub struct TransformContext<'a> {
     /// Arena allocator
     pub allocator: &'a Allocator,
@@ -72,14 +103,6 @@ pub struct TransformContext<'a> {
     pub source: &'a str,
     /// Atoms for names this pass synthesizes rather than slices (P1-10).
     pub interner: Interner<'a>,
-    /// Root node reference
-    pub root: Option<*mut RootNode<'a>>,
-    /// Parent node stack
-    pub parent: Option<ParentNode<'a>>,
-    /// Grandparent node
-    pub grandparent: Option<ParentNode<'a>>,
-    /// Current node being transformed
-    pub current_node: Option<*mut TemplateChildNode<'a>>,
     /// Child index in parent
     pub child_index: usize,
     /// Helpers used
@@ -112,12 +135,14 @@ pub struct TransformContext<'a> {
     /// Enables compatibility for template syntax edge-case behavior.
     pub(crate) template_syntax_quirks: bool,
     pub(crate) jsx_compat: JsxTransformCompat,
-    /// Node was removed flag
-    pub(crate) node_removed: bool,
-    /// Semantic analysis summary (optional, for enhanced transforms)
-    pub(crate) analysis: Option<&'a Croquis>,
+    /// Deferred node removal, including branch whitespace from this index.
+    pub(crate) node_removed_from: Option<usize>,
+    /// The `<script setup>` facts the transform reads beyond binding metadata.
+    pub(crate) script_tables: Option<&'a ScriptTables>,
     /// Scope ID to bake into static VNodes hoisted outside render scope.
     pub(crate) hoisted_scope_id: Option<String>,
+    /// Validated compiler opt-in provenance; ordinary transform entries leave it empty.
+    pub(crate) frozen_elements: &'a [Span],
 }
 
 impl TransformContext<'_> {
@@ -125,52 +150,6 @@ impl TransformContext<'_> {
         self.jsx_compat
             .custom_element_spans
             .contains(&(el.loc.span.start, el.loc.span.end))
-    }
-}
-
-/// Enum for parent node types
-#[derive(Clone, Copy)]
-pub enum ParentNode<'a> {
-    Root(*mut RootNode<'a>),
-    Element(*mut ElementNode<'a>),
-    If(*mut IfNode<'a>),
-    IfBranch(*mut IfBranchNode<'a>),
-    For(*mut ForNode<'a>),
-}
-
-impl<'a> ParentNode<'a> {
-    /// Get mutable access to children through raw pointer.
-    ///
-    /// # Safety
-    /// `ParentNode` stores pointers into the bump-allocated template tree so the
-    /// traversal can mutate parents without cloning children on every visit. The
-    /// active traversal loop owns the only mutable child slice for the current
-    /// parent, and nested calls only use descendants created from that slice.
-    /// Keeping the invariant here avoids an allocation-heavy zipper structure in
-    /// the hottest template transform path.
-    #[allow(clippy::mut_from_ref)]
-    pub fn children_mut(&self) -> &mut Vec<'a, TemplateChildNode<'a>> {
-        // SAFETY: every pointer is produced from a live `RootNode`, `ElementNode`,
-        // `IfBranchNode`, or `ForNode` borrowed by the transform driver. The
-        // transform is single-threaded and never keeps two active mutable child
-        // slices for the same parent; sibling traversal advances only after the
-        // previous borrow has been consumed. `ParentNode::If` intentionally has no
-        // children slice, so that variant is rejected before any pointer deref.
-        unsafe {
-            match self {
-                ParentNode::Root(r) => &mut (*(*r)).children,
-                ParentNode::Element(e) => &mut (*(*e)).children,
-                ParentNode::If(_) => {
-                    // Panic path by design: callers must traverse concrete
-                    // branches (`ParentNode::IfBranch`) because an `IfNode`
-                    // itself is only a branch container and has no direct child
-                    // vector to return.
-                    panic!("IfNode doesn't have direct children")
-                }
-                ParentNode::IfBranch(b) => &mut (*(*b)).children,
-                ParentNode::For(f) => &mut (*(*f)).children,
-            }
-        }
     }
 }
 
@@ -183,13 +162,13 @@ pub fn transform<'a>(
     allocator: &'a Allocator,
     root: &mut RootNode<'a>,
     options: TransformOptions,
-    analysis: Option<&'a Croquis>,
+    script_tables: Option<&'a ScriptTables>,
 ) -> std::vec::Vec<CompilerError> {
     transform_inner(
         allocator,
         root,
         options,
-        analysis,
+        script_tables,
         TransformLaneOptions::default(),
         None,
     )
@@ -200,13 +179,13 @@ pub fn transform_with_template_syntax_quirks<'a>(
     allocator: &'a Allocator,
     root: &mut RootNode<'a>,
     options: TransformOptions,
-    analysis: Option<&'a Croquis>,
+    script_tables: Option<&'a ScriptTables>,
 ) -> std::vec::Vec<CompilerError> {
     transform_inner(
         allocator,
         root,
         options,
-        analysis,
+        script_tables,
         TransformLaneOptions {
             template_syntax_quirks: true,
             ..Default::default()
@@ -221,17 +200,17 @@ pub fn transform_with_vue_parser_quirks<'a>(
     allocator: &'a Allocator,
     root: &mut RootNode<'a>,
     options: TransformOptions,
-    analysis: Option<&'a Croquis>,
+    script_tables: Option<&'a ScriptTables>,
 ) -> std::vec::Vec<CompilerError> {
-    transform_with_template_syntax_quirks(allocator, root, options, analysis)
+    transform_with_template_syntax_quirks(allocator, root, options, script_tables)
 }
 
 pub(crate) fn transform_inner<'a>(
     allocator: &'a Allocator,
     root: &mut RootNode<'a>,
     options: TransformOptions,
-    analysis: Option<&'a Croquis>,
-    lane_options: TransformLaneOptions,
+    script_tables: Option<&'a ScriptTables>,
+    lane_options: TransformLaneOptions<'a>,
     source_text: Option<&'a str>,
 ) -> std::vec::Vec<CompilerError> {
     let TransformLaneOptions {
@@ -239,28 +218,20 @@ pub(crate) fn transform_inner<'a>(
         hoisted_scope_id,
         jsx_compat,
         custom_elements,
+        frozen_elements,
     } = lane_options;
     let source = source_text.unwrap_or(root.source);
-    let mut ctx = if let Some(analysis) = analysis {
-        TransformContext::with_analysis_and_template_syntax_quirks(
-            allocator,
-            source,
-            options,
-            analysis,
-            template_syntax_quirks,
-        )
-    } else {
-        TransformContext::new_with_template_syntax_quirks(
-            allocator,
-            source,
-            options,
-            template_syntax_quirks,
-        )
-    };
+    let mut ctx = TransformContext::new_with_template_syntax_quirks(
+        allocator,
+        source,
+        options,
+        template_syntax_quirks,
+    );
+    ctx.script_tables = script_tables;
     ctx.jsx_compat = jsx_compat;
     ctx.hoisted_scope_id = hoisted_scope_id;
     ctx.custom_elements = custom_elements;
-    ctx.root = Some(root as *mut _);
+    ctx.frozen_elements = frozen_elements;
 
     // Legacy (Vue 2 / 2.7) template-sugar pre-transform. Resolved once per file
     // from the dialect; a no-op for the default Vue 3 dialect (the resolved
@@ -275,14 +246,16 @@ pub(crate) fn transform_inner<'a>(
     }
 
     if ctx.options.experimental_patterned_template {
-        patterned_template::desugar_patterned_templates(allocator, root);
+        patterned_template::desugar_patterned_templates(&mut ctx, root);
+    } else {
+        patterned_template::diagnose_disabled_patterned_templates(&mut ctx, root);
     }
 
     // Transform the root children
     crate::walk_probe::record_walk(crate::walk_probe::WalkStage::Transform);
     profile!(
         "atelier.transform.traverse_children",
-        traverse_children(&mut ctx, ParentNode::Root(root as *mut _))
+        traverse_children(&mut ctx, &mut root.children)
     );
 
     // Apply static hoisting after traversal (before codegen)

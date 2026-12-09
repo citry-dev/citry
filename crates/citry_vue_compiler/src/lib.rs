@@ -19,7 +19,7 @@ use vize_atelier_dom::{
     Allocator, DomCompilerOptions,
     compile_template_with_custom_elements_and_template_syntax_and_codegen_options,
 };
-use vize_s1::{SurfaceChild, SurfaceTree};
+use vize_l1::markup::htmlish::surface::{SurfaceChild, SurfaceTree};
 
 mod dom_members;
 mod hydration;
@@ -318,6 +318,11 @@ fn parse_generated_template<'a>(
         template,
         ParserOptions {
             is_native_tag: Some(is_element_tag),
+            // Build the tree the browser builds from the same markup (implied
+            // `tbody` and `tr`, foster parenting), as the patched compile
+            // does, so the element walk and the hydration plan match the
+            // render and the page.
+            html_tree_construction: true,
             ..ParserOptions::default()
         },
         TemplateSyntaxMode::Standard,
@@ -623,7 +628,7 @@ fn compile_on_stack(request: CompileRequest) -> CompileArtifact {
             .map(|item| item.alias.clone().into())
             .collect(),
     );
-    // The S2 probe below needs the same custom elements as the compile.
+    // The L2 probe below needs the same custom elements as the compile.
     let probe_matcher = CustomElementMatcher::from_patterns(
         request
             .dynamic_elements
@@ -761,7 +766,7 @@ fn compile_on_stack(request: CompileRequest) -> CompileArtifact {
         schema: SCHEMA,
         compiler: CompilerIdentity {
             name: "vize_atelier_dom",
-            version: "0.420.0+citry.7",
+            version: "0.868.0+citry.1",
         },
         target: TARGET,
         options: CompilerOptions {
@@ -786,11 +791,11 @@ fn compile_on_stack(request: CompileRequest) -> CompileArtifact {
     }
 }
 
-/// Whether the S2 emitter, the vize lane that follows Vue's `v-pre` rules,
+/// Whether the L2 emitter, the vize lane that follows Vue's `v-pre` rules,
 /// compiles a template that uses `v-pre`.
 ///
-/// Vize compiles on the S2 lane when it can and falls back to its older
-/// code generator when S2 declines. That fallback types the tags inside
+/// Vize compiles on the L2 lane when it can and falls back to its older
+/// code generator when L2 declines. That fallback types the tags inside
 /// `v-pre` as live Vue (`<slot>` as an outlet, `<component>` as dynamic),
 /// unlike Vue 3.5, so a `v-pre` template it would compile is refused here
 /// instead. The probe uses the options and custom elements Citry compiles
@@ -801,18 +806,18 @@ fn s2_lane_compiles_v_pre(source: &str, custom_elements: &CustomElementMatcher) 
         return true;
     }
     let allocator = Allocator::new();
-    let options = vize_s1_to_s2::DomEmitOptions {
+    let options = vize_l4::targets::dom::artifact::DomEmitOptions {
         prefix_identifiers: true,
         hoist_static: false,
         cache_handlers: false,
         custom_element_patterns: custom_elements.patterns(),
         custom_element_predicate: custom_elements.static_predicate(),
-        ..vize_s1_to_s2::DomEmitOptions::DEFAULT
+        ..vize_l4::targets::dom::artifact::DomEmitOptions::DEFAULT
     };
-    vize_s1_to_s2::emit_dom_source_with_options(
+    vize_l4::targets::dom::artifact::emit_dom_source_with_options(
         &allocator,
         source,
-        vize_s1_to_s2::LegacyCaps::VUE3,
+        vize_l1_to_l2::LegacyCaps::VUE3,
         &options,
     )
     .is_ok()
@@ -825,12 +830,12 @@ fn authored_text_plan(
     source_edits: &[Edit],
 ) -> AuthoredTextPlan {
     let allocator = Allocator::new();
-    let (tree, parse_errors) = vize_s1::parse(&allocator, source);
-    let lowered = vize_s1_to_s2::lower(&allocator, &tree, &parse_errors);
+    let (tree, parse_errors) = vize_l1::markup::htmlish::parse::parse(&allocator, source);
+    let lowered = vize_l1_to_l2::lower(&allocator, &tree, &parse_errors);
     let mut reason_code = None;
     let mut actions = Vec::new();
 
-    for record in &lowered.provenance {
+    for record in &lowered.artifact.provenance {
         let (action_type, content) = match record.rule.as_str() {
             "condense.whitespace" => ("rewrite", Some(record.after.as_str())),
             "condense.drop-whitespace" | "drop.comment" | "drop.branch-gap" => ("drop", None),
@@ -2733,7 +2738,9 @@ mod tests {
             ("<p>&nbsp; </p>", 0),
             ("<p>A &amp;  B</p>", 1),
             ("<p>&#10;</p>", 0),
-            ("<pre>\n\nA</pre>", 0),
+            // Vue drops the newline right after `<pre>`, and the lowering
+            // records that as a rewrite of the text to "\nA".
+            ("<pre>\n\nA</pre>", 1),
             ("<p>é  A</p>", 1),
         ];
         for (source, expected_actions) in cases {
@@ -2840,7 +2847,13 @@ mod tests {
             element_bindings: vec![],
             dynamic_elements: vec![],
         });
-        assert!(pre_newlines.authored_text_plan.actions.is_empty());
+        // The newline right after `<pre>` is the only text Vue drops here,
+        // and the plan records it; the second newline stays.
+        let [pre_rewrite] = pre_newlines.authored_text_plan.actions.as_slice() else {
+            panic!("{:?}", pre_newlines.authored_text_plan.actions);
+        };
+        assert_eq!(pre_rewrite.action_type, "rewrite");
+        assert_eq!(pre_rewrite.content.as_deref(), Some("\nA"));
         assert!(matches!(
             pre_newlines.authored_text_plan.status,
             AuthoredTextPlanStatus::Complete
@@ -3485,7 +3498,7 @@ mod tests {
 
     #[test]
     fn a_v_pre_template_the_s2_lane_declines_is_refused() {
-        // The S2 lane follows Vue's v-pre rules; a v-pre template only the
+        // The L2 lane follows Vue's v-pre rules; a v-pre template only the
         // fallback lane could compile would read <slot> as a live outlet.
         let none = CustomElementMatcher::from_patterns(vec![]);
         assert!(s2_lane_compiles_v_pre(
@@ -3509,7 +3522,7 @@ mod tests {
             "{:?}",
             artifact.diagnostics
         );
-        // A duplicate `:class` makes the S2 lane decline while the fallback
+        // A duplicate `:class` makes the L2 lane decline while the fallback
         // compiles it without an error, so the v-pre content is refused.
         let refused =
             compile_plain(r#"<div><span v-pre>x</span><p :class="a" :class="b">a</p></div>"#);
@@ -4026,7 +4039,9 @@ mod tests {
         assert_eq!(call.bindings[0].kind, "events-object");
         assert_eq!(&template[binding_start..binding_end], "v-on=\"listeners\"");
         assert!(artifact.helpers.contains(&"toHandlers".to_owned()));
-        assert!(artifact.code.contains("_toHandlers(_ctx.listeners, true)"));
+        // On a component, Vue passes the object alone, so an event name with
+        // a capital letter becomes the `onFooBar` prop the child emits to.
+        assert!(artifact.code.contains("_toHandlers(_ctx.listeners)"));
     }
 
     #[test]

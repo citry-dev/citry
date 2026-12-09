@@ -1,17 +1,20 @@
 //! Structural directive transforms (v-if, v-for).
 
-use vize_s0::{Allocator, Box, Vec};
+use vize_l0::{Allocator, Box, Vec};
 
 use crate::errors::ErrorCode;
 use crate::{
-    ConstantType, ElementNode, ElementType, ExpressionNode, ForNode, ForParseResult, IfBranchNode,
-    IfNode, PropNode, RuntimeHelper, SimpleExpressionNode, SourceLocation, TemplateChildNode,
+    ConstantType, ElementNode, ElementType, ExpressionNode, IfBranchNode, IfNode, PropNode,
+    RuntimeHelper, SimpleExpressionNode, SourceLocation, TemplateChildNode,
 };
 
-use super::context::clone_expression;
-use super::structural_keys::extract_key_value_str;
 use super::traverse::traverse_children;
-use super::{ExitFns, ParentNode, TransformContext};
+use super::{ExitFns, TransformContext};
+
+mod branch_key;
+mod v_for;
+pub use v_for::transform_v_for;
+pub(super) use v_for::{MATCH_SCOPE_RAW_NAME, transform_for_scope};
 
 /// Simple expression content for passing between functions
 pub struct SimpleExpressionContent<'a> {
@@ -19,7 +22,7 @@ pub struct SimpleExpressionContent<'a> {
     pub is_static: bool,
     pub loc: SourceLocation,
     /// Retained parse of `content` when the source node carried one (P1-7).
-    pub js_ast: Option<vize_relief::JsExpression<'a>>,
+    pub js_ast: Option<vize_relief::RetainedJsAst<'a>>,
 }
 
 #[derive(Clone, Copy)]
@@ -98,16 +101,15 @@ pub fn take_structural_directive<'a>(
     }
 
     let (directive_idx, directive_kind) = selected_if.or(selected_for)?;
-    let directive = match el.props.remove(directive_idx) {
-        PropNode::Directive(dir) => Box::unbox(dir),
-        PropNode::Attribute(_) => {
-            // Panic path by invariant: `directive_idx` is selected only while
-            // iterating over `PropNode::Directive`. Hitting this means the prop
-            // vector was mutated between selection and removal, which would be a
-            // transform bug rather than malformed user input.
-            unreachable!("structural directives are always directive props")
-        }
+    // `directive_idx` is selected only while iterating over directives, so the
+    // removed prop is always one; an attribute there leaves the element as is.
+    if !matches!(el.props.get(directive_idx), Some(PropNode::Directive(_))) {
+        return None;
+    }
+    let PropNode::Directive(directive) = el.props.remove(directive_idx) else {
+        return None;
     };
+    let directive = Box::unbox(directive);
 
     let exp = directive
         .exp
@@ -138,11 +140,15 @@ pub fn extract_key_prop<'a>(el: &mut ElementNode<'a>) -> Option<PropNode<'a>> {
     key_index.map(|i| el.props.remove(i))
 }
 
-/// Transform v-if directive
+/// Transform the v-if directive on `node`.
+///
+/// With `before`, the siblings that precede `node`, the branch joins the
+/// `v-if` among them instead of starting a new one.
 pub fn transform_v_if<'a>(
     ctx: &mut TransformContext<'a>,
     exp: Option<&SimpleExpressionContent<'a>>,
-    is_root: bool,
+    before: Option<&mut [TemplateChildNode<'a>]>,
+    node: &mut TemplateChildNode<'a>,
 ) -> Option<ExitFns<'a>> {
     let directive_loc = exp
         .map(|exp| exp.loc.clone())
@@ -153,7 +159,8 @@ pub fn transform_v_if<'a>(
         StructuralDirectiveKind::If,
         exp,
         &directive_loc,
-        is_root,
+        before,
+        node,
     )
 }
 
@@ -195,7 +202,10 @@ pub(crate) fn transform_v_if_with_directive<'a>(
     directive_kind: StructuralDirectiveKind,
     exp: Option<&SimpleExpressionContent<'a>>,
     directive_loc: &SourceLocation,
-    is_root: bool,
+    // `None` for a `v-if`; for a `v-else-if` or `v-else`, the siblings before
+    // `node`, where the `v-if` it joins lives.
+    before: Option<&mut [TemplateChildNode<'a>]>,
+    node: &mut TemplateChildNode<'a>,
 ) -> Option<ExitFns<'a>> {
     let allocator = ctx.allocator;
 
@@ -208,10 +218,9 @@ pub(crate) fn transform_v_if_with_directive<'a>(
         return None;
     }
 
-    if is_root {
+    let Some(before) = before else {
         // Take the current element from parent
-        let taken = ctx.take_current_node();
-        let taken_node = taken?;
+        let taken_node = ctx.take_node(node);
 
         // Get element info before moving
         let (element_loc, is_template_if) = match &taken_node {
@@ -224,33 +233,10 @@ pub(crate) fn transform_v_if_with_directive<'a>(
         // Create condition expression and process it for identifier prefixing
         let condition = exp.map(|e| condition_expression(ctx, e));
 
-        // Extract user key from the element if present,
-        // but NOT if the element also has v-for (the key belongs to v-for in that case)
-        let mut user_key = None;
-        let taken_node = match taken_node {
-            TemplateChildNode::Element(mut el) => {
-                let has_v_for = el
-                    .props
-                    .iter()
-                    .any(|p| matches!(p, PropNode::Directive(d) if d.name == "for"));
-                if !has_v_for {
-                    user_key = extract_key_prop(&mut el);
-                }
-                TemplateChildNode::Element(el)
-            }
-            other => other,
-        };
+        let (taken_node, mut user_key) = branch_key::take_user_key(taken_node);
 
-        // Process user_key expression for identifier prefixing (e.g., keyA -> _ctx.keyA)
-        if let Some(PropNode::Directive(ref mut dir)) = user_key
-            && (ctx.options.prefix_identifiers || ctx.options.is_ts)
-            && let Some(ref exp) = dir.exp
-        {
-            let processed = crate::steps::expression::process_expression(ctx, exp, false);
-            dir.exp = Some(processed);
-        }
+        branch_key::process_user_key(ctx, &taken_node, &mut user_key);
 
-        // Create branch with the taken element
         let mut branch_children = Vec::new_in(&allocator);
         branch_children.push(taken_node);
 
@@ -271,7 +257,7 @@ pub(crate) fn transform_v_if_with_directive<'a>(
         };
 
         // Replace placeholder with IfNode
-        ctx.replace_node(TemplateChildNode::If(Box::new_in(if_node, &allocator)));
+        *node = TemplateChildNode::If(Box::new_in(if_node, &allocator));
 
         // Add helpers
         ctx.helper(RuntimeHelper::OpenBlock);
@@ -279,232 +265,83 @@ pub(crate) fn transform_v_if_with_directive<'a>(
         ctx.helper(RuntimeHelper::Fragment);
         ctx.helper(RuntimeHelper::CreateComment);
 
-        None
-    } else {
-        // Find previous v-if node and add branch to it
-        let child_index = ctx.child_index;
+        return None;
+    };
 
-        // First, find the if node index
-        let found_if_idx = if let Some(parent) = &ctx.parent {
-            let children = parent.children_mut();
-            let mut found = None;
+    // Find previous v-if node and add branch to it
+    if let Some(if_idx) = preceding_if(before) {
+        // Take current element
+        let taken_node = ctx.take_node(node);
 
-            // Look backwards for v-if node
-            for j in (0..child_index).rev() {
-                match &children[j] {
-                    TemplateChildNode::If(_) => {
-                        found = Some(j);
-                        break;
-                    }
-                    TemplateChildNode::Comment(_) => continue,
-                    TemplateChildNode::Text(t) if t.content.trim().is_empty() => continue,
-                    _ => break,
-                }
+        let (element_loc, is_template_if) = match &taken_node {
+            TemplateChildNode::Element(el) => {
+                (el.loc.clone(), el.tag_type == ElementType::Template)
             }
-            found
-        } else {
-            None
+            _ => return None,
         };
 
-        if let Some(if_idx) = found_if_idx {
-            // Take current element
-            let taken = ctx.take_current_node();
-            let taken_node = taken?;
+        // Create condition for else-if, None for else
+        let condition = exp.map(|e| condition_expression(ctx, e));
 
-            let (element_loc, is_template_if) = match &taken_node {
-                TemplateChildNode::Element(el) => {
-                    (el.loc.clone(), el.tag_type == ElementType::Template)
-                }
-                _ => return None,
-            };
+        let (taken_node, mut user_key) = branch_key::take_user_key(taken_node);
 
-            // Create condition for else-if, None for else
-            let condition = exp.map(|e| condition_expression(ctx, e));
+        // The new branch is raw until all earlier processed keys were compared.
+        if let Some(new_key) = &user_key
+            && let Some(TemplateChildNode::If(if_node)) = before.get(if_idx)
+        {
+            let count = branch_key::collision_count(ctx, if_node, new_key);
+            branch_key::report_collisions(ctx, new_key, count);
+        }
+        branch_key::process_user_key(ctx, &taken_node, &mut user_key);
 
-            // Extract user key from the element if present,
-            // but NOT if the element also has v-for (the key belongs to v-for in that case)
-            let mut user_key = None;
-            let taken_node = match taken_node {
-                TemplateChildNode::Element(mut el) => {
-                    let has_v_for = el
-                        .props
-                        .iter()
-                        .any(|p| matches!(p, PropNode::Directive(d) if d.name == "for"));
-                    if !has_v_for {
-                        user_key = extract_key_prop(&mut el);
-                    }
-                    TemplateChildNode::Element(el)
-                }
-                other => other,
-            };
+        let mut branch_children = Vec::new_in(&allocator);
+        branch_children.push(taken_node);
 
-            // Process user_key expression for identifier prefixing
-            if let Some(PropNode::Directive(ref mut dir)) = user_key
-                && (ctx.options.prefix_identifiers || ctx.options.is_ts)
-                && let Some(ref exp) = dir.exp
-            {
-                let processed = crate::steps::expression::process_expression(ctx, exp, false);
-                dir.exp = Some(processed);
+        let branch = IfBranchNode {
+            condition,
+            children: branch_children,
+            user_key,
+            is_template_if,
+            loc: element_loc,
+        };
+
+        // Add branch to if node and traverse its children
+        // Save the child index before traversing (traverse_children moves it)
+        let saved_child_index = ctx.child_index;
+
+        if let Some(TemplateChildNode::If(if_node)) = before.get_mut(if_idx) {
+            if_node.branches.push(branch);
+            // Traverse the newly added branch to process components in it
+            if let Some(branch) = if_node.branches.last_mut() {
+                traverse_children(ctx, &mut branch.children);
             }
-
-            // Check for key collision with existing branches (vuejs/core #13881)
-            let has_key_collision = if let Some(ref new_key) = user_key {
-                let quirks = ctx.template_syntax_quirks();
-                let src = ctx.source;
-                let new_key_str = extract_key_value_str(new_key, quirks, src);
-                if let Some(parent) = &ctx.parent {
-                    let children = parent.children_mut();
-                    if let TemplateChildNode::If(if_node) = &children[if_idx] {
-                        if_node.branches.iter().any(|existing_branch| {
-                            if let Some(ref existing_key) = existing_branch.user_key {
-                                let existing_key_str =
-                                    extract_key_value_str(existing_key, quirks, src);
-                                matches!((&new_key_str, &existing_key_str), (Some(nk), Some(ek)) if nk == ek)
-                            } else {
-                                false
-                            }
-                        })
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                }
-            } else {
-                false
-            };
-
-            if has_key_collision {
-                ctx.on_error(ErrorCode::VIfSameKey, None);
-            }
-
-            // Create new branch
-            let mut branch_children = Vec::new_in(&allocator);
-            branch_children.push(taken_node);
-
-            let branch = IfBranchNode {
-                condition,
-                children: branch_children,
-                user_key,
-                is_template_if,
-                loc: element_loc,
-            };
-
-            // Add branch to if node and traverse its children
-            // Save context state before traversing (traverse_children modifies parent)
-            let saved_parent = ctx.parent;
-            let saved_grandparent = ctx.grandparent;
-            let saved_child_index = ctx.child_index;
-
-            if let Some(parent) = &ctx.parent {
-                let children = parent.children_mut();
-                if let TemplateChildNode::If(if_node) = &mut children[if_idx] {
-                    if_node.branches.push(branch);
-                    // Traverse the newly added branch to process components in it
-                    let branch_idx = if_node.branches.len() - 1;
-                    let branch_ptr = &mut if_node.branches[branch_idx] as *mut IfBranchNode<'a>;
-                    traverse_children(ctx, ParentNode::IfBranch(branch_ptr));
-                }
-            }
-
-            // Restore context state before removing node
-            ctx.parent = saved_parent;
-            ctx.grandparent = saved_grandparent;
-            ctx.child_index = saved_child_index;
-
-            // Remove the placeholder we left
-            ctx.remove_node();
-        } else {
-            ctx.on_error(ErrorCode::VElseNoAdjacentIf, None);
         }
 
-        None
+        // Restore the child index before removing node
+        ctx.child_index = saved_child_index;
+        // Defer removing the placeholder and skipped branch whitespace.
+        ctx.remove_node();
+        ctx.node_removed_from = Some(if_idx + 1);
+    } else {
+        ctx.on_error(ErrorCode::VElseNoAdjacentIf, Some(directive_loc.clone()));
     }
-}
-
-/// Transform v-for directive
-pub fn transform_v_for<'a>(
-    ctx: &mut TransformContext<'a>,
-    exp: Option<&SimpleExpressionContent<'a>>,
-) -> Option<ExitFns<'a>> {
-    let allocator = ctx.allocator;
-
-    let Some(exp) = exp else {
-        ctx.on_error(ErrorCode::VForNoExpression, None);
-        return None;
-    };
-
-    let Some(parse_result) = crate::steps::parse_for_expression_with_options(
-        allocator,
-        exp.content,
-        &exp.loc,
-        ctx.template_syntax_quirks(),
-    ) else {
-        ctx.on_error(ErrorCode::VForMalformedExpression, Some(exp.loc.clone()));
-        return None;
-    };
-
-    // Take the current element from parent
-    let taken = ctx.take_current_node();
-    let taken_node = taken?;
-
-    let element_loc = match &taken_node {
-        TemplateChildNode::Element(el) => el.loc.clone(),
-        _ => return None,
-    };
-
-    let mut source = parse_result.source;
-    let value_alias = parse_result.value;
-    let key_alias = parse_result.key;
-    let index_alias = parse_result.index;
-
-    // Process source expression with binding-aware identifier prefixing
-    // This ensures imports and refs are correctly handled (e.g., _unref(PRESETS) instead of _ctx.PRESETS)
-    if ctx.options.prefix_identifiers || ctx.options.is_ts {
-        use crate::steps::process_expression;
-        // Process the source expression through the binding-aware transform
-        let processed = process_expression(ctx, &source, false);
-        source = processed;
-    }
-
-    // Create ForNode children with taken element
-    let mut for_children = Vec::new_in(&allocator);
-    for_children.push(taken_node);
-
-    // Create parse result (clone expressions for parse_result)
-    let src = ctx.source;
-    let clone = |e: &ExpressionNode<'a>| clone_expression(allocator, e, src);
-    let parse_result = ForParseResult {
-        source: clone_expression(allocator, &source, src),
-        value: value_alias.as_ref().map(clone),
-        key: key_alias.as_ref().map(clone),
-        index: index_alias.as_ref().map(clone),
-        finalized: false,
-    };
-
-    let for_node = ForNode {
-        source,
-        value_alias,
-        key_alias,
-        object_index_alias: index_alias,
-        parse_result,
-        children: for_children,
-        loc: element_loc,
-    };
-
-    // Replace placeholder with ForNode
-    ctx.replace_node(TemplateChildNode::For(Box::new_in(for_node, &allocator)));
-
-    // Add helpers
-    ctx.helper(RuntimeHelper::RenderList);
-    ctx.helper(RuntimeHelper::OpenBlock);
-    ctx.helper(RuntimeHelper::CreateBlock);
-    ctx.helper(RuntimeHelper::CreateElementBlock);
-    ctx.helper(RuntimeHelper::Fragment);
 
     None
 }
 
+/// The index of the `v-if` a `v-else-if` or `v-else` after `before` joins:
+/// the last `IfNode` in `before`, past only comments and blank text.
+fn preceding_if(before: &[TemplateChildNode<'_>]) -> Option<usize> {
+    for (j, child) in before.iter().enumerate().rev() {
+        match child {
+            TemplateChildNode::If(_) => return Some(j),
+            TemplateChildNode::Comment(_) => continue,
+            TemplateChildNode::Text(t) if t.content.trim().is_empty() => continue,
+            _ => break,
+        }
+    }
+    None
+}
+
 #[cfg(test)]
-#[allow(clippy::disallowed_macros)]
 mod tests;

@@ -1,24 +1,29 @@
 //! Code generation context and result types.
 
+mod slot_outlet;
+mod spans;
 mod vnode_factory;
 
 use crate::options::CodegenOptions;
 use crate::runtime_helpers::RuntimeHelpers;
 use crate::{Namespace, RuntimeHelper};
 
-use super::source_map::SourceMapBuilder;
-use vize_s0::FxHashSet;
-use vize_s0::String;
+use super::document::EmitDocument;
+use vize_l0::FxHashMap;
+use vize_l0::Span;
+use vize_l0::String;
+use vize_l0::general::quoted_name::{
+    KeySpelling, escaped_name_contents, key_spelling, name_needs_escape,
+};
 
 /// Code generation context using a UTF-8 string buffer for performance.
 pub struct CodegenContext {
-    /// Generated code buffer
-    pub(super) code: String,
+    /// The structured emission document: the generated code plus, when the
+    /// `source_map` flag is on, the links from its bytes to the template. The
+    /// code is byte-identical either way (TS-11).
+    pub(super) out: EmitDocument,
     /// Current indentation level
     pub(super) indent_level: u32,
-    /// Whether we're in SSR mode
-    #[allow(dead_code)]
-    pub(super) ssr: bool,
     /// Helper function alias map
     pub(super) helper_alias: fn(RuntimeHelper) -> &'static str,
     /// Custom JSX vnode factory. When present, all vnode creation helpers are
@@ -35,15 +40,27 @@ pub struct CodegenContext {
     /// JavaScript object spreads instead; the public core codegen entry points
     /// keep the existing `true` behavior.
     pub(super) merge_props: bool,
+    /// Current component name for opt-in experimental self references.
+    pub(super) component_name: Option<String>,
+    /// Whether the reserved `<Self>` tag resolves to the current component.
+    pub(super) experimental_self_component: bool,
+    /// Observed at actual JSX value-child mints, never inferred from output text.
+    pub(super) untracked_children: bool,
+    /// JSX `class` follows `createVNode`: only truthy non-strings normalize.
+    pub(super) jsx_class: bool,
+    pub(super) no_slotted: bool,
+    /// Whether development-only codegen hints should be retained.
+    pub(super) development: bool,
     /// Pure annotation for tree-shaking
     pub(super) pure: bool,
     /// Helpers used during codegen
     pub(super) used_helpers: RuntimeHelpers,
     /// Cache index for v-once
     pub(super) cache_index: usize,
-    /// Template-scope parameters (slot props and v-for aliases) that should
-    /// not be prefixed with `_ctx.`
-    pub(super) slot_params: FxHashSet<String>,
+    /// Template-scope parameters (slot props, v-for aliases and match bindings)
+    /// that should not be prefixed with `_ctx.`, counted per open scope: a nested
+    /// scope that reuses a name must not unregister the enclosing one on exit.
+    pub(super) slot_params: FxHashMap<String, usize>,
     /// When true, skip `is` prop in generate_props (used for dynamic components)
     pub(super) skip_is_prop: bool,
     /// When true, skip scope_id attribute in props (used for component/slot elements)
@@ -52,6 +69,9 @@ pub struct CodegenContext {
     pub(super) skip_normalize: bool,
     /// When true, we are inside a v-for loop (affects slot stability flags)
     pub(super) in_v_for: bool,
+    /// When true, we are inside a patterned-template scope: its bindings
+    /// change between renders like loop aliases, but refs stay single.
+    pub(super) in_match_scope: bool,
     /// When true, skip v-memo wrapping (already handled by v-for + v-memo)
     pub(super) skip_v_memo: bool,
     /// When true, the props currently being generated belong to a plain
@@ -59,6 +79,10 @@ pub struct CodegenContext {
     /// event-name casing rules (Vue preserves case via `on:` for plain
     /// elements that have uppercase letters in the raw event name).
     pub(super) props_is_plain_element: bool,
+    /// When true, the props currently being generated belong to a component.
+    /// Vue passes a method handler to a component uncached so the callee sees
+    /// the original function and its arity (vuejs/core#1541).
+    pub(super) props_is_component: bool,
     /// Namespace of the native parent currently generating children. Vue only
     /// needs block creation at SVG/MathML namespace boundaries, not for every
     /// descendant inside the same namespace.
@@ -71,20 +95,24 @@ pub struct CodegenContext {
     /// the cached array — no nested `_cache[...]` wrappers and no per-descendant
     /// `CACHED` patch flag. This flag suppresses re-caching inside that subtree.
     pub(super) in_cached_static: bool,
+    /// True while emitting a cached `v-once` vnode: Vue caches no handlers
+    /// inside `v-once`.
+    pub(super) in_v_once: bool,
     /// Template-wide counter for v-if branch keys. Each branch in any
     /// conditional chain in the template consumes one value, so sibling
     /// `v-if`/`v-else` blocks do not reuse the same `{ key: n }` and a
     /// patch-time element from one branch can't be reused for another
     /// (#961). Vue uses the same shared counter.
     pub(super) v_if_branch_counter: usize,
-    /// Source-map segment accumulator. `Some` only when the `source_map`
-    /// codegen flag is enabled; the no-map path never allocates it and
-    /// `record_mapping` is a no-op, keeping the generated `code` byte-identical
-    /// either way.
-    pub(super) map_builder: Option<SourceMapBuilder>,
     /// The template source node spans index into (the transformed root's
     /// `source`), used to recover covered text from a `SourceLocation`.
     pub(super) source: String,
+    /// A key holding a backslash has been written. A dynamic prop name is
+    /// written only after its element's props object spelled it as a key, so
+    /// the dynamic-props arrays look at names only once this is set.
+    pub(super) escape_names: bool,
+    /// Only the additive authored-call entry installs this owned, lazy ledger.
+    pub(super) authored_calls: Option<Box<super::authored_calls::CallState>>,
 }
 
 /// Byte offsets of the structural sections of a generated render module,
@@ -140,44 +168,26 @@ impl CodegenResultWithSections {
 }
 
 impl CodegenContext {
-    /// Record a source-map segment for the token about to be written.
-    ///
-    /// Captures the current generated byte offset (the buffer length, i.e. where
-    /// the next `push` lands) and pairs it with the source byte offset of the
-    /// originating AST node (its `loc.span.start`). Line/column are computed
-    /// from both offsets at map-assembly time. No-op unless the `source_map`
-    /// flag is on, so call sites can invoke it unconditionally right before
-    /// pushing the mapped text without affecting the generated `code`.
+    /// Anchor the next written byte at the authored byte `source_offset`,
+    /// for generated structure that opens an authored unit (the render
+    /// function at the template start). No-op unless the document records.
     #[inline]
-    pub(super) fn record_mapping(&mut self, source_offset: u32) {
-        if let Some(builder) = self.map_builder.as_mut() {
-            let generated_offset = self.code.len();
-            builder.add_raw(generated_offset, source_offset);
-        }
+    pub(super) fn anchor(&mut self, source_offset: u32) {
+        self.out.anchor(source_offset);
     }
 
-    /// Record a source-map segment that also carries a known source symbol
-    /// `name` (a prop key, a static attribute name).
-    ///
-    /// Behaves like [`record_mapping`](Self::record_mapping) but additionally
-    /// interns `name` into the map's v3 `names` array and references it from the
-    /// segment, so a consumer can recover the original identifier. No-op (and no
-    /// `names` growth) unless the `source_map` flag is on, keeping the generated
-    /// `code` byte-identical either way.
-    #[inline]
-    pub(super) fn record_mapping_named(&mut self, source_offset: u32, name: &str) {
-        if let Some(builder) = self.map_builder.as_mut() {
-            let generated_offset = self.code.len();
-            builder.add_named(generated_offset, source_offset, name);
-        }
+    /// Serialize the document's links as a v3 map, when it records. A
+    /// composing compile hands them to its scope instead, and the map is empty.
+    pub(super) fn source_map(&self, filename: &str, source: &str) -> Option<String> {
+        self.out
+            .is_recording()
+            .then(|| super::document::recorded_map(&self.out, filename, source))
     }
 
-    /// Take the source-map builder out of the context, if any.
-    ///
-    /// Consumed at the end of codegen to serialize the map once the full
-    /// code buffer is known.
-    pub(super) fn take_map_builder(&mut self) -> Option<SourceMapBuilder> {
-        self.map_builder.take()
+    /// Byte length of the code generated so far.
+    #[inline]
+    pub(super) fn code_len(&self) -> usize {
+        self.out.len()
     }
 
     /// Run codegen while treating `ns` as the current native parent namespace.
@@ -207,20 +217,25 @@ impl CodegenContext {
     /// Add template-scope parameters (identifiers that should not be prefixed)
     pub fn add_slot_params(&mut self, params: &[String]) {
         for param in params {
-            self.slot_params.insert(param.clone());
+            *self.slot_params.entry(param.clone()).or_insert(0) += 1;
         }
     }
 
     /// Remove template-scope parameters when exiting their scope
     pub fn remove_slot_params(&mut self, params: &[String]) {
         for param in params {
-            self.slot_params.remove(param);
+            if let Some(count) = self.slot_params.get_mut(param) {
+                *count -= 1;
+                if *count == 0 {
+                    self.slot_params.remove(param);
+                }
+            }
         }
     }
 
     /// Check if an identifier is a template-scope parameter
     pub fn is_slot_param(&self, name: &str) -> bool {
-        self.slot_params.contains(name)
+        self.slot_params.contains_key(name)
     }
 
     /// Check if there are any template-scope parameters registered
@@ -233,7 +248,15 @@ impl CodegenContext {
     /// because a cached closure would capture the first scoped value.
     #[inline]
     pub fn cache_handlers_in_current_scope(&self) -> bool {
-        self.options.cache_handlers && !self.has_slot_params()
+        self.options.cache_handlers && !self.in_v_once && !self.has_slot_params()
+    }
+
+    /// Run `generate` while emitting the props of a component.
+    pub(super) fn with_component_props<R>(&mut self, generate: impl FnOnce(&mut Self) -> R) -> R {
+        let previous = std::mem::replace(&mut self.props_is_component, true);
+        let result = generate(self);
+        self.props_is_component = previous;
+        result
     }
 
     /// Get next cache index for v-once
@@ -244,24 +267,49 @@ impl CodegenContext {
     }
 
     /// Push string to buffer
-    #[inline]
+    #[inline(always)]
     pub fn push(&mut self, code: &str) {
-        self.code.push_str(code);
+        self.out.push_str(code);
     }
 
     /// Push code with newline
-    #[inline]
+    #[inline(always)]
     pub fn push_line(&mut self, code: &str) {
         self.push(code);
         self.newline();
     }
 
-    /// Add newline with proper indentation
-    #[inline]
+    /// Add a newline and the current indent. The space run is outlined so a
+    /// wide literal is not copied into every caller.
+    #[inline(always)]
     pub fn newline(&mut self) {
-        self.code.push('\n');
-        for _ in 0..self.indent_level {
-            self.code.push_str("  ");
+        self.out.push_char('\n');
+        let level = self.indent_level;
+        if level != 0 {
+            Self::write_indent(&mut self.out, level);
+        }
+    }
+
+    #[inline(never)]
+    fn write_indent(out: &mut EmitDocument, level: u32) {
+        const SPACES: &str = "                                                                                                                                ";
+        match level {
+            1 => out.push_str("  "),
+            2 => out.push_str("    "),
+            3 => out.push_str("      "),
+            4 => out.push_str("        "),
+            5 => out.push_str("          "),
+            6 => out.push_str("            "),
+            level => {
+                let mut spaces = (level as usize).saturating_mul(2);
+                while spaces > SPACES.len() {
+                    out.push_str(SPACES);
+                    spaces -= SPACES.len();
+                }
+                if let Some(indent) = SPACES.get(..spaces) {
+                    out.push_str(indent);
+                }
+            }
         }
     }
 
@@ -283,7 +331,7 @@ impl CodegenContext {
     #[inline]
     pub fn push_pure(&mut self) {
         if self.pure {
-            self.code.push_str("/*#__PURE__*/ ");
+            self.out.push_str("/*#__PURE__*/ ");
         }
     }
 
@@ -296,19 +344,19 @@ impl CodegenContext {
     /// Track a helper for preamble generation
     #[inline]
     pub fn use_helper(&mut self, helper: RuntimeHelper) {
-        self.used_helpers.add(helper);
+        if let Some(helper) = self.child_value_helper(helper) {
+            self.used_helpers.add(helper);
+        }
     }
 
     /// Push string to buffer (alias for `push`, compatible with `appends!`/`append!` macros)
-    #[inline]
-    #[allow(dead_code)]
+    #[inline(always)]
     pub fn push_str(&mut self, code: &str) {
-        self.code.push_str(code);
+        self.out.push_str(code);
     }
 
     /// Push formatted line (format_args! + newline with indentation)
     #[inline]
-    #[allow(dead_code)]
     pub fn push_line_fmt(&mut self, args: std::fmt::Arguments<'_>) {
         use std::fmt::Write as _;
         let _ = self.write_fmt(args);
@@ -317,19 +365,111 @@ impl CodegenContext {
 
     /// Get the generated code as a String
     pub fn into_code(self) -> String {
-        self.code
+        self.out.into_string()
     }
 
     /// Get the generated code as a reference (for temporary use)
     pub fn code_as_str(&self) -> &str {
-        &self.code
+        self.out.as_str()
     }
 }
 
 impl std::fmt::Write for CodegenContext {
     #[inline]
     fn write_str(&mut self, s: &str) -> std::fmt::Result {
-        self.code.push_str(s);
+        self.out.push_str(s);
         Ok(())
+    }
+}
+
+/// Authored names written between quotes: prop keys, event keys, dynamic
+/// prop names, directive arguments and modifiers. A name is final text, so a
+/// name with a backslash is spelled through the string-literal writer; every
+/// other name is copied as it is.
+impl CodegenContext {
+    /// Push a dynamic prop name as a double-quoted JavaScript string literal.
+    /// The name was already written as a key; see [`Self::escape_names`].
+    #[inline(always)]
+    pub(in crate::codegen) fn push_string_literal(&mut self, name: &str) {
+        if self.escape_names {
+            self.push_checked_string_literal_cold(name);
+        } else {
+            self.push("\"");
+            self.push(name);
+            self.push("\"");
+        }
+    }
+
+    /// Push a name that no key wrote before (a modifier, a directive
+    /// argument) as a double-quoted JavaScript string literal.
+    #[inline(always)]
+    pub(in crate::codegen) fn push_checked_string_literal(&mut self, name: &str) {
+        if name_needs_escape(name) {
+            self.push_escaped_string_literal(name);
+        } else {
+            self.push("\"");
+            self.push(name);
+            self.push("\"");
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn push_checked_string_literal_cold(&mut self, name: &str) {
+        self.push_checked_string_literal(name);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn push_escaped_string_literal(&mut self, name: &str) {
+        self.escape_names = true;
+        self.push("\"");
+        self.push(&escaped_name_contents(name));
+        self.push("\"");
+    }
+
+    /// Push `key` as an object key: bare when it is an identifier, otherwise
+    /// as the string literal that spells it.
+    #[inline(always)]
+    pub(in crate::codegen) fn push_key(&mut self, key: &str) {
+        match key_spelling(key) {
+            KeySpelling::Bare => self.push(key),
+            KeySpelling::Quoted => {
+                self.push("\"");
+                self.push(key);
+                self.push("\"");
+            }
+            KeySpelling::Escaped => self.push_escaped_string_literal(key),
+        }
+    }
+
+    /// [`Self::push_key`], with the key generated from the authored range
+    /// `span` that spells the symbol `name`.
+    #[inline(always)]
+    pub(in crate::codegen) fn push_named_key(&mut self, key: &str, span: Span, name: &str) {
+        let needs_quotes = match key_spelling(key) {
+            KeySpelling::Bare => false,
+            KeySpelling::Quoted => true,
+            KeySpelling::Escaped => {
+                self.push_escaped_named_key(key, span, name);
+                return;
+            }
+        };
+        if needs_quotes {
+            self.push("\"");
+        }
+        self.push_named(key, span, name);
+        if needs_quotes {
+            self.push("\"");
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn push_escaped_named_key(&mut self, key: &str, span: Span, name: &str) {
+        self.escape_names = true;
+        self.push("\"");
+        self.push_named(&escaped_name_contents(key), span, name);
+        self.push("\"");
     }
 }

@@ -28,22 +28,23 @@ Third-party dependencies are organized by language:
 
 ### Patched Vize compiler crates
 
-Citry keeps local, patched copies of two Vize 0.420.0 compiler crates under `rust/`:
+Vize is the Rust port of Vue's template compiler that Citry uses. Citry keeps
+local, patched copies of four Vize 0.868.0 crates under `rust/`. Each comes
+from its crates.io source archive:
 
-- **`vize_atelier_core`** (`rust/vize_atelier_core/`) comes from the crates.io
-  source archive `vize_atelier_core-0.420.0.crate`, whose SHA-256 is
-  `8db1544b90c72dbe51fe237437ff296d59934e44af7b99686f02cf09d0298d4e`.
-- **`vize_s1_to_s2`** (`rust/vize_s1_to_s2/`) comes from the crates.io source
-  archive `vize_s1_to_s2-0.420.0.crate`, whose SHA-256 is
-  `13d57e14a66a37b558d10c5a46c6c1deb857ffbbfaa7f99118db584646ca096d`.
+| Crate | What it does | Archive SHA-256 |
+| --- | --- | --- |
+| [`vize_atelier_core`](rust/vize_atelier_core/README.citry.md) | parses a template and writes the render function on the older code path | `159e451c5f78a945bfb6f6fca8c5b3136c12adccaf5be455636c48d3478b8745` |
+| [`vize_atelier_dom`](rust/vize_atelier_dom/README.citry.md) | the DOM compile Citry calls, which picks a code path | `f420deaf3f9be8ce852b00cb11c80ad36d755c74485478fccf9e070d9cf9cf1d` |
+| [`vize_l1_to_l2`](rust/vize_l1_to_l2/README.citry.md) | turns the parsed template into the form the newer code path writes from | `f212ee2aa6fb323d59b5c4005f7ee28f0da482c1fe3238c981bd96c1bcc75282` |
+| [`vize_l4`](rust/vize_l4/README.citry.md) | writes the render function on the newer code path | `4d36773c05b22479042c37ef03a85d0090531dc07c5a87dd3b0c6cce8f010276` |
 
-Both archives come from the upstream Vize repository at commit
-`b7b308966c9baf4aa32d053448dc6d5ace6359c2`
-([`ubugeeei-prod/vize`](https://github.com/ubugeeei-prod/vize/commit/b7b308966c9baf4aa32d053448dc6d5ace6359c2)).
-Citry identifies the patched packages as version `0.420.0+citry.7`. They are
-MIT-licensed; the exact Citry patch inventory is recorded in each crate's
-[`README.citry.md`](rust/vize_atelier_core/README.citry.md) and
-[`README.citry.md`](rust/vize_s1_to_s2/README.citry.md).
+All four archives come from the upstream Vize repository at commit
+`977ba67874aa9db7ad244812a3e2496da64247dc`
+([`ubugeeei-prod/vize`](https://github.com/ubugeeei-prod/vize/commit/977ba67874aa9db7ad244812a3e2496da64247dc)).
+Citry identifies the patched packages as version `0.868.0+citry.1`. They are
+MIT-licensed; each crate's `README.citry.md` (linked in the table) records
+every change Citry made and why.
 
 When `citry_vue_compiler` consumes these source dependencies, Cargo compiles
 them into `citry_core`. They have no separate publication or deployment. The

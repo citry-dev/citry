@@ -82,9 +82,9 @@ from crates.io (`Cargo.toml:174-177`).
   has a `WhitespaceStrategy` option whose `Preserve` value skips
   condensing entirely, at the template root and element edges included
   (`vize_armature-0.420.0/src/parser.rs:176-181`). The code that usually
-  emits the render function runs a second copy in `vize_s1_to_s2`
-  (`third_party/rust/vize_s1_to_s2/src/lower/text/condense.rs:230-315`),
-  which has no option; it only stops inside `<pre>`. `vize_atelier_dom`
+  emits the render function runs a second copy in `vize_l1_to_l2`
+  (`third_party/rust/vize_l1_to_l2/src/lower/text/condense.rs`), which has
+  no option; it only stops inside `<pre>`. `vize_atelier_dom`
   fills the parser options with defaults
   (`vize_atelier_dom-0.420.0/src/compile/stage_options.rs:23-35`).
 - The rules, matching upstream Vue's `condenseWhitespace` in
@@ -325,60 +325,42 @@ The maintainer chose **Option 3**, with these parts:
 
 1. **vize keeps authored whitespace.** Every place that runs vize must get
    `WhitespaceStrategy::Preserve`:
-   - the option wiring in `vize_atelier_dom`, in a new patched copy of
+   - the option wiring in `vize_atelier_dom`, in Citry's patched copy of
      that crate under `third_party/rust/vize_atelier_dom/` (see "The
      patched copy of `vize_atelier_dom`" below);
-   - the condense pass in `vize_s1_to_s2`, and the `try_emit_s2` call in
-     `vize_atelier_dom` that runs it;
+   - the condense pass in `vize_l1_to_l2`, and the call in
+     `vize_atelier_dom` that runs the newer code path;
    - Citry's own calls in `crates/citry_vue_compiler/src/lib.rs`:
      `parse_generated_template` (`:309-325`, used by the element walk and
      the hydration plan, which today skip text and so may line up by
      accident), the `v-pre` check `s2_lane_compiles_v_pre` (`:799-823`)
-     and the direct `vize_s1_to_s2::lower` call behind the authored text
+     and the direct `vize_l1_to_l2::lower` call behind the authored text
      plan (`:829-830`; `lower` takes no options today, so it needs the
      same patch as the condense pass).
 
-   **The patched copy of `vize_atelier_dom`.** Citry adds the copy in
-   the release that builds this because asking upstream and waiting for a
-   release would hold up that release. It follows the repository's
+   **The patched copy of `vize_atelier_dom`.** The copy already exists:
+   Citry patches it so the compile builds tables as the browser does. This
+   change adds the whitespace option to it, following the repository's
    convention for patched crates (see `third_party/README.md` and
    "Patched Vize compiler crates" there):
-   - The source is the crates.io archive `vize_atelier_dom-0.420.0.crate`.
-     The copy keeps the archive's normalized `Cargo.toml` and the
-     registry's original manifest as `Cargo.upstream.toml`, and adds the
-     upstream `LICENSE` text from the upstream commit. Its
-     `README.citry.md` records the archive's SHA-256, the upstream commit
-     and the exact patch.
-   - The two existing patched crates share one version suffix (`+citry.7`
-     today), and it moves when either changes. The new copy joins them,
-     so the release that builds this raises the suffix on all three. The
-     places that carry it are `crates/citry_vue_compiler/src/lib.rs:764`,
-     `packages/py/citry/citry/_vue/compiler.py:392`,
-     `packages/py/citry/tests/test_vue_prepared.py:348`,
+   - Its `README.citry.md` gains a bullet for the option, with the reason.
+   - The four patched crates share one version suffix (`+citry.1` today),
+     and it moves when any of them changes, so the release that builds
+     this raises the suffix on all four. The places that carry it are
+     `crates/citry_vue_compiler/src/lib.rs` (`CompilerIdentity`),
+     `packages/py/citry/citry/_vue/compiler.py`
+     (`_NATIVE_COMPILER_IDENTITY`), `packages/py/citry/tests/test_vue_prepared.py`,
      `scripts/verify_citry_core_distribution.py` (`PATCHED_CRATES`),
-     `Cargo.lock`, `third_party/README.md`, and the `Cargo.toml` and
-     `README.citry.md` of each patched crate.
+     `Cargo.lock`, and the `Cargo.toml` and `README.citry.md` of each
+     patched crate.
      `docs/design/vue_migration.md` asks that request caches do not
      survive an incompatible compiler replacement, so a test checks that
      the new identity keeps old compile caches from being reused.
-   - In the root `Cargo.toml`, the `vize_atelier_dom = "=0.420.0"` entry
-     under `[workspace.dependencies]` (`:175`) becomes a `path` entry like
-     the other two, and `[patch.crates-io]` gets a line (`:215-217` hold
-     the other two). `crates/citry_vue_compiler/Cargo.toml:31` asks for
-     the `davinci-differential` test feature, so the copy keeps it.
-   - The build and distribution checks list the patched crates: the build
-     cache inputs in `packages/py/citry_core/pyproject.toml` (`:81-84`
-     for the other two) and the checks in
-     `packages/py/citry_core/tests/test_distribution_artifacts.py`
-     (`:182-194`, `:233-236`). `.gitattributes:60` has a line for the
-     snapshot files of `vize_atelier_core` only; the new copy gets one if
-     it has snapshot files. The `third_party/README.md` entry and the
-     "two" in its text change to match.
    - Later, and not in the release that builds this, Citry offers the
      option to upstream vize (a way to pass the whitespace strategy
      through `vize_atelier_dom`), so the patched copy can be dropped once a
      released vize has it and Citry's regression tests pass.
-     `third_party/README.md` states the same rule for the other two
+     `third_party/README.md` states the same rule for the other
      copies.
 2. **Drop whitespace at the root of each Vue template, on both paths.**
    A Vue template with one root element must stay one root: otherwise
@@ -636,9 +618,9 @@ in brackets.
    server writer's rule stays as it is. [Item 2]
 3. Drop the line break after `<pre>` in Citry's own code that writes the
    Vue template, not in vize. [Item 3]
-4. Add a patched copy of `vize_atelier_dom` under `third_party/rust/` in
-   that release, because asking upstream is too slow. The option should still be
-   offered upstream later, so the patched copy can be dropped. [Item 1]
+4. Add the option to Citry's patched copy of `vize_atelier_dom` under
+   `third_party/rust/` in that release, because asking upstream is too
+   slow. The option should still be offered upstream later. [Item 1]
 5. Keep the authored text plan for a possible condense opt-in later.
    [Item 6]
 6. Accept the benchmark thresholds in "What would show this wrong": 5%

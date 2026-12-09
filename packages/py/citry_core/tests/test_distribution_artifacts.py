@@ -183,15 +183,18 @@ def test_patched_crate_inventory_closes_source_and_attribution() -> None:
     assert "third_party/rust/vize_atelier_core/LICENSE" in inventory
     assert "third_party/rust/vize_atelier_core/README.citry.md" in inventory
     assert "third_party/rust/vize_atelier_core/src/codegen/v_for/generate.rs" in inventory
-    assert "third_party/rust/vize_s1_to_s2/Cargo.toml" in inventory
-    assert "third_party/rust/vize_s1_to_s2/LICENSE" in inventory
-    assert "third_party/rust/vize_s1_to_s2/README.citry.md" in inventory
-    assert "third_party/rust/vize_s1_to_s2/src/emit/directive.rs" in inventory
+    for crate in ("vize_atelier_dom", "vize_l1_to_l2", "vize_l4"):
+        assert f"third_party/rust/{crate}/Cargo.toml" in inventory
+        assert f"third_party/rust/{crate}/LICENSE" in inventory
+        assert f"third_party/rust/{crate}/README.citry.md" in inventory
+    assert "third_party/rust/vize_l4/src/targets/dom/artifact/directive.rs" in inventory
     assert all(
         name.startswith(
             (
                 "third_party/rust/vize_atelier_core/",
-                "third_party/rust/vize_s1_to_s2/",
+                "third_party/rust/vize_atelier_dom/",
+                "third_party/rust/vize_l1_to_l2/",
+                "third_party/rust/vize_l4/",
             )
         )
         for name in inventory
@@ -232,8 +235,9 @@ def test_pyproject_declares_attribution_and_tracks_patch_build_inputs() -> None:
     cache_files = {entry["file"] for entry in manifest["tool"]["uv"]["cache-keys"]}
     assert "../../../third_party/rust/vize_atelier_core/**/*.rs" in cache_files
     assert "../../../third_party/rust/vize_atelier_core/Cargo.toml" in cache_files
-    assert "../../../third_party/rust/vize_s1_to_s2/**/*.rs" in cache_files
-    assert "../../../third_party/rust/vize_s1_to_s2/Cargo.toml" in cache_files
+    for crate in ("vize_atelier_dom", "vize_l1_to_l2", "vize_l4"):
+        assert f"../../../third_party/rust/{crate}/**/*.rs" in cache_files
+        assert f"../../../third_party/rust/{crate}/Cargo.toml" in cache_files
 
 
 def test_wheel_verifier_rejects_a_recorded_installer_script(tmp_path: Path) -> None:

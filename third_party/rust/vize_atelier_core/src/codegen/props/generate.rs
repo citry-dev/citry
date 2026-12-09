@@ -5,17 +5,14 @@ use vize_relief::options::BindingType;
 
 use super::{
     super::expression::generate_expression,
-    super::{
-        context::CodegenContext,
-        helpers::{escape_js_string, is_valid_js_identifier},
-    },
+    super::{context::CodegenContext, helpers::escape_js_string},
     directives::{generate_directive_prop_with_static, is_supported_directive},
     events::{generate_merged_event_handlers, get_von_event_key},
     generate_vbind_object_exp, generate_von_object_exp,
     object_spread::try_generate_without_merge_props,
     scan::PropsScan,
 };
-use vize_s0::{FxHashSet, String};
+use vize_l0::{FxHashSet, String};
 
 /// Generate props object
 pub fn generate_props(ctx: &mut CodegenContext, props: &[PropNode<'_>]) {
@@ -70,7 +67,7 @@ pub fn generate_props(ctx: &mut CodegenContext, props: &[PropNode<'_>]) {
             let flush_object =
                 |ctx: &mut CodegenContext, start: usize, end: usize, first: &mut bool| {
                     // Does this range hold any renderable non-spread prop?
-                    let segment = &props[start..end];
+                    let segment = props.get(start..end).unwrap_or_default();
                     let has_renderable = segment.iter().any(|p| match p {
                         PropNode::Attribute(attr) => !(ctx.skip_is_prop && attr.name == "is"),
                         PropNode::Directive(dir) => {
@@ -124,14 +121,17 @@ pub fn generate_props(ctx: &mut CodegenContext, props: &[PropNode<'_>]) {
                         generate_expression(ctx, exp);
                     }
                 } else {
-                    // v-on spread wrapped with _toHandlers(..., true)
+                    // v-on spread: preserve event-name case only on native elements.
                     ctx.use_helper(RuntimeHelper::ToHandlers);
                     ctx.push(ctx.helper(RuntimeHelper::ToHandlers));
                     ctx.push("(");
                     if let Some(exp) = &dir.exp {
                         generate_expression(ctx, exp);
                     }
-                    ctx.push(", true)");
+                    if ctx.props_is_plain_element {
+                        ctx.push(", true");
+                    }
+                    ctx.push(")");
                 }
             }
 
@@ -184,27 +184,28 @@ pub fn generate_props(ctx: &mut CodegenContext, props: &[PropNode<'_>]) {
             // v-on="handlers" alone
             // If we have scope_id, we need to merge it with the handlers
             if let Some(ref sid) = scope_id {
-                // _mergeProps(_toHandlers(handlers, true), { "data-v-xxx": "" })
+                // _mergeProps(_toHandlers(handlers[, true]), { "data-v-xxx": "" })
                 ctx.use_helper(RuntimeHelper::MergeProps);
                 ctx.push(ctx.helper(RuntimeHelper::MergeProps));
                 ctx.push("(");
-                generate_von_object_exp(ctx, props);
+                let is_plain_element = ctx.props_is_plain_element;
+                generate_von_object_exp(ctx, props, is_plain_element);
                 ctx.push(", { \"");
                 ctx.push(sid);
                 ctx.push("\": \"\" })");
             } else {
                 // _toHandlers(_ctx.handlers)
-                generate_von_object_exp(ctx, props);
+                let is_plain_element = ctx.props_is_plain_element;
+                generate_von_object_exp(ctx, props, is_plain_element);
             }
         }
         return;
     }
 
-    // Check if we need normalizeProps wrapper
-    // - dynamic v-model argument
-    // - dynamic v-bind key (:[attr])
-    // - dynamic v-on key (@[event])
-    let needs_normalize = scan.needs_normalize();
+    // normalizeProps wraps dynamic v-model args and v-bind/v-on keys, and a lone
+    // JSX class on an element, which skips `createVNode` normalization.
+    let jsx_class = ctx.jsx_class && ctx.props_is_plain_element && scan.has_lone_dynamic_class();
+    let needs_normalize = scan.needs_normalize() || jsx_class;
     if needs_normalize {
         ctx.use_helper(RuntimeHelper::NormalizeProps);
         ctx.push(ctx.helper(RuntimeHelper::NormalizeProps));
@@ -247,15 +248,17 @@ fn try_generate_static_attrs(
     // in the AST so linters can flag them. Dedupe here so the rendered
     // props object doesn't emit `{ id: "a", id: "b" }`. (#958)
     let mut seen: FxHashSet<String> = FxHashSet::default();
-    let mut unique_props: Vec<&PropNode<'_>> = Vec::with_capacity(props.len());
+    let mut unique_props = Vec::with_capacity(props.len());
     for prop in props {
-        if let PropNode::Attribute(attr) = prop {
-            if seen.contains(attr.name) {
-                continue;
-            }
-            seen.insert(attr.name.into());
+        // Every prop is an attribute (checked above).
+        let PropNode::Attribute(attr) = prop else {
+            continue;
+        };
+        if seen.contains(attr.name) {
+            continue;
         }
-        unique_props.push(prop);
+        seen.insert(attr.name.into());
+        unique_props.push(attr);
     }
 
     let multiline = unique_props.len() + usize::from(scope_id.is_some()) > 1;
@@ -267,15 +270,7 @@ fn try_generate_static_attrs(
     }
 
     let mut first = true;
-    for prop in unique_props {
-        let PropNode::Attribute(attr) = prop else {
-            // Panic path by invariant: the preflight `all(Attribute)` check above
-            // has already rejected directive props. Reaching this arm would mean
-            // `props` was mutated while iterating, which is impossible through the
-            // shared slice used by codegen.
-            unreachable!("checked above");
-        };
-
+    for attr in unique_props {
         if !first {
             ctx.push(",");
         }
@@ -286,25 +281,16 @@ fn try_generate_static_attrs(
         }
         first = false;
 
-        let needs_quotes = !is_valid_js_identifier(attr.name);
-        if needs_quotes {
-            ctx.push("\"");
-        }
         // Anchor the generated prop key back to the attribute name in source,
         // recording the symbol so it lands in the v3 `names` array. No-op
         // without `source_map`.
-        ctx.record_mapping_named(attr.name_loc.span.start, attr.name);
-        ctx.push(attr.name);
-        if needs_quotes {
-            ctx.push("\"");
-        }
+        ctx.push_named_key(attr.name, attr.name_loc.span, attr.name);
         ctx.push(": ");
         if let Some(value) = &attr.value {
             ctx.push("\"");
             // Anchor the generated value literal back to the attribute value in
             // source, just inside the opening quote. No-op without `source_map`.
-            ctx.record_mapping(value.loc.span.start);
-            ctx.push(&escape_js_string(value.content));
+            ctx.push_linked(&escape_js_string(value.content), value.loc.span);
             ctx.push("\"");
         } else {
             ctx.push("\"\"");
@@ -466,18 +452,10 @@ fn generate_props_object_inner(
                         ctx.push("ref_for: true, ");
                     }
                     // Normal attribute output
-                    let needs_quotes = !is_valid_js_identifier(attr.name);
-                    if needs_quotes {
-                        ctx.push("\"");
-                    }
                     // Anchor the generated prop key back to the attribute name in
                     // source, recording the symbol so it lands in the v3 `names`
                     // array. No-op without `source_map`.
-                    ctx.record_mapping_named(attr.name_loc.span.start, attr.name);
-                    ctx.push(attr.name);
-                    if needs_quotes {
-                        ctx.push("\"");
-                    }
+                    ctx.push_named_key(attr.name, attr.name_loc.span, attr.name);
                     ctx.push(": ");
                     if let Some(value) = &attr.value {
                         // In inline mode, ref="refName" should reference a mutable/setup-ref
@@ -489,8 +467,7 @@ fn generate_props_object_inner(
                             // Anchor the generated value literal back to the
                             // attribute value, just inside the opening quote.
                             // No-op without `source_map`.
-                            ctx.record_mapping(value.loc.span.start);
-                            ctx.push(&escape_js_string(value.content));
+                            ctx.push_linked(&escape_js_string(value.content), value.loc.span);
                             ctx.push("\"");
                         }
                     } else {

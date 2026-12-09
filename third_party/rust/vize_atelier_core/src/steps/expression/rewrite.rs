@@ -12,8 +12,8 @@
 //! `plan/phase-1.md` P1-9.
 
 use oxc_span::SourceType;
+use vize_l0::String;
 use vize_relief::JsExpression;
-use vize_s0::String;
 
 use crate::SourceLocation;
 use crate::errors::ErrorCode;
@@ -21,7 +21,7 @@ use crate::lane::TransformContext;
 
 use super::{
     parse_checks::parse_as_params, reparse::rewrite_reparsed, retained_rewrite::rewrite_retained,
-    typescript::strip_typescript_from_expression,
+    typescript::erase_typescript,
 };
 
 fn is_identifier_continue(c: char) -> bool {
@@ -58,23 +58,25 @@ fn replace_prefixed_alias_access(code: String, object: &str, local: &str, key: &
 
     let mut result = String::with_capacity(code.len());
     let mut cursor = 0;
-    while let Some(rel_pos) = code[cursor..].find(needle.as_str()) {
+    while let Some(rel_pos) = code.get(cursor..).unwrap_or_default().find(needle.as_str()) {
         let start = cursor + rel_pos;
         let end = start + needle.len();
-        let after_ok = code[end..]
+        let after_ok = code
+            .get(end..)
+            .unwrap_or_default()
             .chars()
             .next()
             .is_none_or(|c| !is_identifier_continue(c));
 
-        result.push_str(&code[cursor..start]);
+        result.push_str(code.get(cursor..start).unwrap_or_default());
         if after_ok {
             result.push_str(&replacement);
         } else {
-            result.push_str(&code[start..end]);
+            result.push_str(code.get(start..end).unwrap_or_default());
         }
         cursor = end;
     }
-    result.push_str(&code[cursor..]);
+    result.push_str(code.get(cursor..).unwrap_or_default());
     result
 }
 
@@ -103,6 +105,8 @@ pub(super) fn rewrite_props_aliases(code: String, ctx: &TransformContext<'_>) ->
 pub(crate) struct RewriteResult {
     pub(crate) code: String,
     pub(crate) used_unref: bool,
+    pub(crate) used_is_ref: bool,
+    pub(crate) has_identifiers: bool,
     /// Set when the expression could not be parsed at all and the raw
     /// content was passed through. Holds the parser's error detail so the
     /// caller can emit a compile diagnostic (mirroring `@vue/compiler-core`'s
@@ -113,7 +117,7 @@ pub(crate) struct RewriteResult {
 /// Emit an `InvalidExpression` compile diagnostic for an expression that
 /// failed to parse, matching `@vue/compiler-core`'s
 /// `Error parsing JavaScript expression: <detail>` message format.
-pub(super) fn report_invalid_expression(
+pub(crate) fn report_invalid_expression(
     ctx: &mut TransformContext<'_>,
     detail: &str,
     loc: &SourceLocation,
@@ -138,6 +142,7 @@ pub(crate) fn rewrite_expression(
     as_params: bool,
     as_raw_statements: bool,
     retained: Option<&JsExpression<'_>>,
+    guard_maybe_ref_write: bool,
 ) -> RewriteResult {
     // Davinci P1-9: the retained AST drives the whole rewrite when its
     // admission proof holds, checked before any byte re-scan. The caller
@@ -152,7 +157,7 @@ pub(crate) fn rewrite_expression(
         && crate::retained::js_module_compatible(js)
     {
         if !ctx.options.is_ts {
-            return rewrite_retained(js, ctx, as_params);
+            return rewrite_retained(js, ctx, as_params, guard_maybe_ref_write);
         }
         // TS lanes strip first, always: the stripper's detection scan can
         // false-positive on TS-free text (` as ` inside a string literal)
@@ -160,18 +165,25 @@ pub(crate) fn rewrite_expression(
         // identity outcome keeps the retained byte proof; changed bytes
         // stay on the legacy chain — with the guard scans still skipped,
         // which the same armature proof covers.
-        let js_content = strip_typescript_from_expression(content);
+        let js_content = erase_typescript(content, true);
         if js_content.as_str() == content {
-            return rewrite_retained(js, ctx, as_params);
+            return rewrite_retained(js, ctx, as_params, guard_maybe_ref_write);
         }
-        #[cfg(any(test, feature = "davinci-differential"))]
+        #[cfg(any(test, feature = "legacy-differential"))]
         crate::retained::differential::record_transform_rewrite_legacy_ts_strip();
-        return rewrite_reparsed(js_content, content, ctx, as_raw_statements, retained);
+        return rewrite_reparsed(
+            js_content,
+            content,
+            ctx,
+            as_raw_statements,
+            retained,
+            guard_maybe_ref_write,
+        );
     }
 
     // Legacy string path. Classify the residual for the P1-9 coverage
     // ledger while the differential lane is armed.
-    #[cfg(any(test, feature = "davinci-differential"))]
+    #[cfg(any(test, feature = "legacy-differential"))]
     {
         use crate::retained::differential as lane;
         if as_params {
@@ -190,12 +202,14 @@ pub(crate) fn rewrite_expression(
         return RewriteResult {
             code: String::new(content),
             used_unref: false,
+            used_is_ref: false,
+            has_identifiers: false,
             parse_error: (!overflows).then(|| String::new("mismatched expression delimiters")),
         };
     }
-    // First, if this is TypeScript, strip type annotations
+    // First, if this is TypeScript, erase it
     let js_content = if ctx.options.is_ts {
-        strip_typescript_from_expression(content)
+        erase_typescript(content, false)
     } else {
         String::new(content)
     };
@@ -209,6 +223,8 @@ pub(crate) fn rewrite_expression(
             return RewriteResult {
                 code: js_content,
                 used_unref: false,
+                used_is_ref: false,
+                has_identifiers: false,
                 parse_error: None,
             };
         }
@@ -219,9 +235,18 @@ pub(crate) fn rewrite_expression(
         return RewriteResult {
             code: js_content,
             used_unref: false,
+            used_is_ref: false,
+            has_identifiers: false,
             parse_error: Some(detail),
         };
     }
 
-    rewrite_reparsed(js_content, content, ctx, as_raw_statements, retained)
+    rewrite_reparsed(
+        js_content,
+        content,
+        ctx,
+        as_raw_statements,
+        retained,
+        guard_maybe_ref_write,
+    )
 }

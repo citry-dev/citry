@@ -2509,7 +2509,9 @@ def test_component_call_preserves_bare_object_events_with_authenticated_utf8_met
             element_bindings=compile_input.element_bindings,
             local_call_runs=compile_input.local_call_runs,
         )
-    assert "_toHandlers(_ctx.listeners, true)" in compiled.javascript
+    # On a component Vue passes the object alone, so a camelCase event name
+    # becomes the `onFooBar` prop the child's emit looks up.
+    assert "_toHandlers(_ctx.listeners)" in compiled.javascript
 
 
 def test_component_call_binding_metadata_uses_utf8_spans_and_rejects_fabrication() -> None:

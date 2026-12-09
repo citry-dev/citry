@@ -13,8 +13,8 @@ use oxc_ast::ast::Expression;
 use oxc_ast_visit::Visit;
 use oxc_parser::Parser;
 use oxc_span::SourceType;
+use vize_l0::String;
 use vize_relief::JsExpression;
-use vize_s0::String;
 
 use crate::lane::TransformContext;
 
@@ -34,17 +34,75 @@ pub(super) fn rewrite_from_wrapped_expr(
     wrapped: &str,
     js_content: &str,
     ctx: &TransformContext<'_>,
+    guard_maybe_ref_write: bool,
 ) -> RewriteResult {
-    let mut collector = IdentifierCollector::new(ctx, wrapped);
+    let mut collector = IdentifierCollector::new(ctx, wrapped, guard_maybe_ref_write);
     collector.visit_expression(expr);
 
+    let has_identifiers = collector.has_identifiers;
     let used_unref = collector.used_unref;
+    let used_is_ref = collector.used_is_ref;
     let result = splice_insertions(js_content, collector.rewrites, collector.suffix_rewrites, 1);
 
     RewriteResult {
         code: rewrite_props_aliases(result, ctx),
         used_unref,
+        used_is_ref,
+        has_identifiers,
         parse_error: None,
+    }
+}
+
+/// Rewrite expressions owned by a `v-for` callback parameter without
+/// rewriting the parameter declarations themselves. The synthesized arrow
+/// gives the existing collector the real parameter scope before it visits
+/// default initializers and computed keys.
+pub(crate) fn rewrite_for_alias(alias: &str, ctx: &TransformContext<'_>) -> RewriteResult {
+    let overflows = super::expression_exceeds_max_depth(alias);
+    if overflows || !super::expression_has_balanced_delimiters(alias) {
+        return RewriteResult {
+            code: String::new(alias),
+            used_unref: false,
+            used_is_ref: false,
+            has_identifiers: false,
+            parse_error: (!overflows).then(|| String::new("mismatched expression delimiters")),
+        };
+    }
+
+    let allocator = crate::expr_parse_probe::parse_arena();
+    let mut wrapped = String::with_capacity(alias.len() + 10);
+    wrapped.push('(');
+    wrapped.push_str(alias);
+    wrapped.push_str(") => null");
+    let source_type = if ctx.options.is_ts {
+        SourceType::ts().with_module(true)
+    } else {
+        SourceType::default().with_module(true)
+    };
+    match Parser::new(&allocator, &wrapped, source_type).parse_expression() {
+        Ok(Expression::ArrowFunctionExpression(arrow)) => {
+            let expression = Expression::ArrowFunctionExpression(arrow);
+            rewrite_from_wrapped_expr(&expression, &wrapped, alias, ctx, false)
+        }
+        Ok(_) => RewriteResult {
+            code: String::new(alias),
+            used_unref: false,
+            used_is_ref: false,
+            has_identifiers: false,
+            parse_error: Some(String::new("invalid parameters")),
+        },
+        Err(errors) => RewriteResult {
+            code: String::new(alias),
+            used_unref: false,
+            used_is_ref: false,
+            has_identifiers: false,
+            parse_error: Some(
+                errors
+                    .first()
+                    .map(|error| String::new(error.message.as_ref()))
+                    .unwrap_or_else(|| String::new("invalid parameters")),
+            ),
+        },
     }
 }
 
@@ -62,6 +120,7 @@ pub(super) fn rewrite_reparsed(
     ctx: &TransformContext<'_>,
     as_raw_statements: bool,
     retained: Option<&JsExpression<'_>>,
+    guard_maybe_ref_write: bool,
 ) -> RewriteResult {
     let oxc_allocator = crate::expr_parse_probe::parse_arena();
     let source_type = SourceType::default().with_module(true);
@@ -75,7 +134,9 @@ pub(super) fn rewrite_reparsed(
     let parse_result = parser.parse_expression();
 
     match parse_result {
-        Ok(expr) => rewrite_from_wrapped_expr(&expr, &wrapped, &js_content, ctx),
+        Ok(expr) => {
+            rewrite_from_wrapped_expr(&expr, &wrapped, &js_content, ctx, guard_maybe_ref_write)
+        }
         Err(expression_errors) => {
             // Expression parsing failed - try parsing as a program, but only for
             // a multi-statement handler. The callers wrap every other position
@@ -91,10 +152,13 @@ pub(super) fn rewrite_reparsed(
                 // Successfully parsed as program - walk the AST and collect
                 // identifiers. Program spans are content-relative already
                 // (no wrapping parens), so the wrapper offset is 0.
-                let mut collector = IdentifierCollector::new(ctx, &js_content);
+                let mut collector =
+                    IdentifierCollector::new(ctx, &js_content, guard_maybe_ref_write);
                 collector.visit_program(&parse_result2.program);
 
+                let has_identifiers = collector.has_identifiers;
                 let used_unref = collector.used_unref;
+                let used_is_ref = collector.used_is_ref;
                 let result = splice_insertions(
                     &js_content,
                     collector.rewrites,
@@ -105,6 +169,8 @@ pub(super) fn rewrite_reparsed(
                 return RewriteResult {
                     code: rewrite_props_aliases(result, ctx),
                     used_unref,
+                    used_is_ref,
+                    has_identifiers,
                     parse_error: None,
                 };
             }
@@ -155,6 +221,8 @@ pub(super) fn rewrite_reparsed(
             RewriteResult {
                 code: rewrite_props_aliases(code, ctx),
                 used_unref: false,
+                used_is_ref: false,
+                has_identifiers: false,
                 parse_error,
             }
         }

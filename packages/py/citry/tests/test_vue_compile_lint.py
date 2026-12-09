@@ -126,6 +126,23 @@ def test_reports_an_orphan_v_else_after_an_orphan_v_else_if():
     assert [text for _code, text, _severity in _compile_errors(source)] == ["v-else-if", "v-else"]
 
 
+def test_finds_an_orphan_the_compiler_reports_without_a_position(monkeypatch):
+    # The compiler places each orphan on its attribute; a report without a
+    # position still finds the directive by compiling again.
+    source = '<p>a</p><b v-else-if="x">1</b><i v-else>2</i>'
+    original = vue_compile_lint._compile
+
+    def without_orphan_positions(*args):
+        return [
+            {**item, "start": None, "end": None} if item.get("code") == "VElseNoAdjacentIf" else item
+            for item in original(*args)
+        ]
+
+    monkeypatch.setattr(vue_compile_lint, "_compile", without_orphan_positions)
+
+    assert [text for _code, text, _severity in _compile_errors(source)] == ["v-else-if", "v-else"]
+
+
 def test_finds_every_orphan_when_all_of_them_are(monkeypatch):
     source = "".join(f"<div><b v-else>{index}</b></div>" for index in range(64))
     compiles = 0

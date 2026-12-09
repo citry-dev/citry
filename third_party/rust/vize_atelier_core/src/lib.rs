@@ -25,7 +25,7 @@ pub mod expr_parse_probe;
 // legacy re-parse sites at P1-8/P1-9.
 #[doc(hidden)]
 pub mod retained;
-// Davinci P2-12a pre-S2 traversal baseline; deleted when P2-12b's observer
+// Davinci P2-12a pre-L2 traversal baseline; deleted when P2-12b's observer
 // counts walks through the pass manager instead.
 #[doc(hidden)]
 pub mod walk_probe;
@@ -33,8 +33,9 @@ pub mod walk_probe;
 // Re-export from vize_relief (AST, errors, options)
 pub use vize_relief::errors::{CompilerError, CompilerErrorWithSource, CompilerResult, ErrorCode};
 pub use vize_relief::options::{
-    BindingMetadata, BindingType, CodegenMode, CodegenOptions, CompilerOptions, ParseMode,
-    ParserOptions, TemplateSyntaxMode, TextMode, TransformOptions, WhitespaceStrategy,
+    BindingMetadata, BindingType, CodegenExperimentalOptions, CodegenMode, CodegenOptions,
+    CompilerOptions, ParseMode, ParserOptions, TemplateSyntaxMode, TextMode, TransformOptions,
+    WhitespaceStrategy,
 };
 pub use vize_relief::{
     ArrayElement, ArrayExpression, AssignmentExpression, AttributeNode, BlockStatement,
@@ -44,18 +45,18 @@ pub use vize_relief::{
     ElementType, ExpressionNode, ForNode, ForParseResult, FunctionBody, FunctionExpression,
     FunctionParam, FunctionParams, FunctionReturns, IfBranchNode, IfNode, IfStatement,
     IfStatementAlternate, ImportItem, InterpolationNode, JsChildNode, JsExpression, Namespace,
-    NodeType, ObjectExpression, PropNode, Property, PropsExpression, ReturnStatement, ReturnValue,
-    RootNode, RuntimeHelper, SequenceExpression, SimpleExpressionNode, SlotsExpression,
-    SourceLocation, TemplateChildNode, TemplateLiteral, TemplateLiteralElement,
-    TemplateTextChildNode, TextCallContent, TextCallNode, TextNode, VNodeCall, VNodeChildren,
-    VNodeTag,
+    NodeType, ObjectExpression, PropNode, Property, PropsExpression, RetainedJsAst,
+    RetainedJsAstKind, ReturnStatement, ReturnValue, RootNode, RuntimeHelper, SequenceExpression,
+    SimpleExpressionNode, SlotsExpression, SourceLocation, TemplateChildNode, TemplateLiteral,
+    TemplateLiteralElement, TemplateTextChildNode, TextCallContent, TextCallNode, TextNode,
+    VNodeCall, VNodeChildren, VNodeTag, literal_object_style,
 };
 pub use vize_relief::{errors, options};
 
 // Re-export from vize_armature (parser, tokenizer)
 pub use vize_armature as parser;
 pub use vize_armature::tokenizer;
-#[allow(deprecated)]
+#[expect(deprecated, reason = "kept exported until removal")]
 pub use vize_armature::{
     Parser, parse, parse_with_options, parse_with_options_and_invalid_html_self_closing,
     parse_with_options_and_template_syntax,
@@ -63,11 +64,12 @@ pub use vize_armature::{
 
 pub use codegen::{
     CodegenContext, CodegenResult, CodegenResultWithSections, CodegenSections, generate,
-    generate_with_sections,
+    generate_with_experimental_options, generate_with_sections,
+    generate_with_sections_and_experimental_options,
 };
-#[allow(deprecated)]
+#[expect(deprecated, reason = "kept exported until removal")]
 pub use lane::{
-    DirectiveTransform, DirectiveTransformResult, ExitFn, NodeTransform, ParentNode,
+    DirectiveTransform, DirectiveTransformResult, ExitFn, NodeTransform,
     StructuralDirectiveTransform, TransformContext, transform,
     transform_with_template_syntax_quirks, transform_with_vue_parser_quirks,
 };
@@ -93,4 +95,4 @@ pub use steps::{
 };
 
 /// Re-export allocator types for convenience
-pub use vize_s0::{Allocator, Box as AllocBox, CloneIn, Vec as AllocVec};
+pub use vize_l0::{Allocator, Box as AllocBox, CloneIn, Vec as AllocVec};

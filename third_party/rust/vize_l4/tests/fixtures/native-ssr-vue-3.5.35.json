@@ -1,0 +1,447 @@
+{
+  "schema": "vize.native-ssr-reference",
+  "version": 1,
+  "compiler": {
+    "name": "@vue/compiler-ssr",
+    "version": "3.5.35"
+  },
+  "options": {
+    "mode": "module",
+    "ssrRuntimeModuleName": "@vue/server-renderer",
+    "comments": true,
+    "filename": "NativeSsr.vue",
+    "sourceMap": true
+  },
+  "importOrder": "existing L4 runtime module grouping: server helpers before core helpers; all function bytes unchanged",
+  "fixtures": [
+    {
+      "id": "empty",
+      "source": "",
+      "sourceSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "referenceCode": "\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  \n}",
+      "referenceCodeSha256": "3dec280e9141de0475b995ce9d97f188f09cfd8a6848bcb9a9370bbdcc8e8b89",
+      "code": "\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  \n}",
+      "codeSha256": "3dec280e9141de0475b995ce9d97f188f09cfd8a6848bcb9a9370bbdcc8e8b89",
+      "referenceMap": {
+        "version": 3,
+        "sources": ["NativeSsr.vue"],
+        "names": [],
+        "mappings": "",
+        "sourcesContent": [""]
+      },
+      "referenceMapSha256": "f30fb95c85accfcbfb029de69a37eab9bdd40a8e01fd22236df89ee3f90c43ac"
+    },
+    {
+      "id": "entities",
+      "source": "&lt;&amp;&quot;&apos;&gt;",
+      "sourceSha256": "28d1b1ee4477016bd9c866ac627a1f4f9eaa393d4ccdabcf5ace3694526f7075",
+      "referenceCode": "\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`&lt;&amp;&quot;&#39;&gt;`)\n}",
+      "referenceCodeSha256": "73c1cc7cd55de204173dbe7a6a62b62d11310ad3e027c126b7f8df339958053a",
+      "code": "\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`&lt;&amp;&quot;&#39;&gt;`)\n}",
+      "codeSha256": "73c1cc7cd55de204173dbe7a6a62b62d11310ad3e027c126b7f8df339958053a",
+      "referenceMap": {
+        "version": 3,
+        "sources": ["NativeSsr.vue"],
+        "names": [],
+        "mappings": "",
+        "sourcesContent": ["&lt;&amp;&quot;&apos;&gt;"]
+      },
+      "referenceMapSha256": "b6e3ce687be5b5b5b5b64322b736af136845db5197643a19bbd9d7b64ee532e7"
+    },
+    {
+      "id": "js-escaping",
+      "source": "hello ${count} \\ `猫`",
+      "sourceSha256": "145422faff2cfaa6d5ccee933a0b6d03337e0cdfd247a43bf3639d2f4aa971d1",
+      "referenceCode": "\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`hello \\${count} \\\\ \\`猫\\``)\n}",
+      "referenceCodeSha256": "0055e2e49c9211c1c1ad13905e435d17b9bf90bb2775d22002800141e83594ba",
+      "code": "\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`hello \\${count} \\\\ \\`猫\\``)\n}",
+      "codeSha256": "0055e2e49c9211c1c1ad13905e435d17b9bf90bb2775d22002800141e83594ba",
+      "referenceMap": {
+        "version": 3,
+        "sources": ["NativeSsr.vue"],
+        "names": [],
+        "mappings": "",
+        "sourcesContent": ["hello ${count} \\ `猫`"]
+      },
+      "referenceMapSha256": "b5b9b35898a716cfd6be338cb0ad935c48e4fd341f1c7c4d32c89bc895ca01bc"
+    },
+    {
+      "id": "comment",
+      "source": "<!--safe ${count} \\ `猫`-->",
+      "sourceSha256": "3f5f3eeceec5c9ed6fe66008ee46c649a8a00e7c1309be846f5344a56dd74421",
+      "referenceCode": "\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<!--safe \\${count} \\\\ \\`猫\\`-->`)\n}",
+      "referenceCodeSha256": "1da65ca72df47367b8aaa286613fa85cf0d9667ce9f3e9dd5d4313cebbe3af9c",
+      "code": "\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<!--safe \\${count} \\\\ \\`猫\\`-->`)\n}",
+      "codeSha256": "1da65ca72df47367b8aaa286613fa85cf0d9667ce9f3e9dd5d4313cebbe3af9c",
+      "referenceMap": {
+        "version": 3,
+        "sources": ["NativeSsr.vue"],
+        "names": [],
+        "mappings": "",
+        "sourcesContent": ["<!--safe ${count} \\ `猫`-->"]
+      },
+      "referenceMapSha256": "57dfd238ea36e6de16386c9e043e61de4929c2fe66e442cd074b345d2296865b"
+    },
+    {
+      "id": "element",
+      "source": "<div/>",
+      "sourceSha256": "fc7e6385a22749a8b3224a31b05f7cb995e2e62ab4af84ae526262af38c1753e",
+      "referenceCode": "import { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<div${_ssrRenderAttrs(_attrs)}></div>`)\n}",
+      "referenceCodeSha256": "f8ef9c90a0ed80bc61ec3fc07ee6e33900757b5a2c532ac6e491f15fa3f988ac",
+      "code": "import { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<div${_ssrRenderAttrs(_attrs)}></div>`)\n}",
+      "codeSha256": "f8ef9c90a0ed80bc61ec3fc07ee6e33900757b5a2c532ac6e491f15fa3f988ac",
+      "referenceMap": {
+        "version": 3,
+        "sources": ["NativeSsr.vue"],
+        "names": [],
+        "mappings": "",
+        "sourcesContent": ["<div/>"]
+      },
+      "referenceMapSha256": "6c8ecc26103d535a45fa5dcf811e5e230968c7a2a8c1e87b13e9f1a8ff3b8935"
+    },
+    {
+      "id": "nested-entities",
+      "source": "<div><p title=\"&quot;&amp;&lt;&gt;&#39;\">&lt;&amp;&quot;&apos;&gt;</p><br><input disabled></div>",
+      "sourceSha256": "8278269b6ec1a5198f39245c90f5b75caf7ebd012a2c5f8259b39d79782ce8bf",
+      "referenceCode": "import { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<div${_ssrRenderAttrs(_attrs)}><p title=\"&quot;&amp;&lt;&gt;&#39;\">&lt;&amp;&quot;&#39;&gt;</p><br><input disabled></div>`)\n}",
+      "referenceCodeSha256": "2d89f2b58524f2390b638a82bdf98c3dd42d193b150579258e7ca1897b1d72f7",
+      "code": "import { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<div${_ssrRenderAttrs(_attrs)}><p title=\"&quot;&amp;&lt;&gt;&#39;\">&lt;&amp;&quot;&#39;&gt;</p><br><input disabled></div>`)\n}",
+      "codeSha256": "2d89f2b58524f2390b638a82bdf98c3dd42d193b150579258e7ca1897b1d72f7",
+      "referenceMap": {
+        "version": 3,
+        "sources": ["NativeSsr.vue"],
+        "names": [],
+        "mappings": "",
+        "sourcesContent": [
+          "<div><p title=\"&quot;&amp;&lt;&gt;&#39;\">&lt;&amp;&quot;&apos;&gt;</p><br><input disabled></div>"
+        ]
+      },
+      "referenceMapSha256": "1f29461f301ff673c8b64bbc55d00cc44c8fb13d188865593ab1390a05f7ef7f"
+    },
+    {
+      "id": "root-props",
+      "source": "<div id=\"one\"/>",
+      "sourceSha256": "f1bf6baf43861f7a54cf81de133f44ede770dfdfd81a1d81a530558ad2005d14",
+      "referenceCode": "import { mergeProps as _mergeProps } from \"vue\"\nimport { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<div${_ssrRenderAttrs(_mergeProps({ id: \"one\" }, _attrs))}></div>`)\n}",
+      "referenceCodeSha256": "78976c877854ca262384dd24f431033e625ad8b0142ab90c320f4241176af384",
+      "code": "import { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\nimport { mergeProps as _mergeProps } from \"vue\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<div${_ssrRenderAttrs(_mergeProps({ id: \"one\" }, _attrs))}></div>`)\n}",
+      "codeSha256": "ef8efac90da23bff47677513932fae10b9853e0faabeaeb7b30d4e5d8cb9b627",
+      "referenceMap": {
+        "version": 3,
+        "sources": ["NativeSsr.vue"],
+        "names": [],
+        "mappings": ";;;;6CAAK,EAAE,EAAC,KAAK",
+        "sourcesContent": ["<div id=\"one\"/>"]
+      },
+      "referenceMapSha256": "5ce44586408f4a5089c78aee78b00f0e0aa4a2c2cdaa3de9948fcab3f4cccbcb"
+    },
+    {
+      "id": "fragment",
+      "source": "<span>A</span><span>B</span>",
+      "sourceSha256": "52f85c4b0104903fc54e3f061274045ebc1e6c4aa4e86b875b8b7368c90c9aa8",
+      "referenceCode": "\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<!--[--><span>A</span><span>B</span><!--]-->`)\n}",
+      "referenceCodeSha256": "fbc8b0ae55deec7f9d71cca22bf68216213ab5ac344c3a8a486d5ec008f8dad6",
+      "code": "\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<!--[--><span>A</span><span>B</span><!--]-->`)\n}",
+      "codeSha256": "fbc8b0ae55deec7f9d71cca22bf68216213ab5ac344c3a8a486d5ec008f8dad6",
+      "referenceMap": {
+        "version": 3,
+        "sources": ["NativeSsr.vue"],
+        "names": [],
+        "mappings": "",
+        "sourcesContent": ["<span>A</span><span>B</span>"]
+      },
+      "referenceMapSha256": "fc946a91f17a85956c43b21f41396ec7cb2683749cf663cc68b4764249c55507"
+    },
+    {
+      "id": "comment-root",
+      "source": "<!--x--><div/>",
+      "sourceSha256": "8f347c71300eb9f5ac1f2123cfa314627615be7ce5f1a4265e8dc706038e2dc0",
+      "referenceCode": "import { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<!--[--><!--x--><div${_ssrRenderAttrs(_attrs)}></div><!--]-->`)\n}",
+      "referenceCodeSha256": "9e8fcca4ba32803cd52ea111b876febcc5f9bdde2769379c942d41352e684105",
+      "code": "import { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<!--[--><!--x--><div${_ssrRenderAttrs(_attrs)}></div><!--]-->`)\n}",
+      "codeSha256": "9e8fcca4ba32803cd52ea111b876febcc5f9bdde2769379c942d41352e684105",
+      "referenceMap": {
+        "version": 3,
+        "sources": ["NativeSsr.vue"],
+        "names": [],
+        "mappings": "",
+        "sourcesContent": ["<!--x--><div/>"]
+      },
+      "referenceMapSha256": "8c778b51b0bbdfe55047b71e89239329d93ba5d5498f8c8d96daed0c623f3156"
+    },
+    {
+      "id": "root-void",
+      "source": "<input disabled>",
+      "sourceSha256": "70696843146461bca0ccd99271d6da7077556e5d45ae99b975b84f88c9adba68",
+      "referenceCode": "import { mergeProps as _mergeProps } from \"vue\"\nimport { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<input${_ssrRenderAttrs(_mergeProps({ disabled: \"\" }, _attrs))}>`)\n}",
+      "referenceCodeSha256": "4b8f1ae56fefeb58878f6fa22ef457e60432f5f44fa24134503311acd62eb400",
+      "code": "import { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\nimport { mergeProps as _mergeProps } from \"vue\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<input${_ssrRenderAttrs(_mergeProps({ disabled: \"\" }, _attrs))}>`)\n}",
+      "codeSha256": "934a35805f06f1c2b50c6ca61bbefcdecf2a0f6b4bc27459ebae8d54dd899ea4",
+      "referenceMap": {
+        "version": 3,
+        "sources": ["NativeSsr.vue"],
+        "names": [],
+        "mappings": ";;;;+CAAO,QAAQ,EAAR,EAAQ",
+        "sourcesContent": ["<input disabled>"]
+      },
+      "referenceMapSha256": "cd501c9361f985acc9ff33d12b5e982d9d51167f425f43d240e42e8d351e1ee1"
+    },
+    {
+      "id": "void-elements",
+      "source": "<div><area><base><br><col><embed><hr><img><input><link><meta><param><source><track><wbr></div>",
+      "sourceSha256": "c253f602c54096c3b45af264a5571cbfa82b9a6c189df8cfa0f8ee7be1c69d17",
+      "referenceCode": "import { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<div${_ssrRenderAttrs(_attrs)}><area><base><br><col><embed><hr><img><input><link><meta><param><source><track><wbr></div>`)\n}",
+      "referenceCodeSha256": "8a8a0bfce670274c2a6a91ed39fb1878aa999545320734fb15b4f49c1a17f6ba",
+      "code": "import { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<div${_ssrRenderAttrs(_attrs)}><area><base><br><col><embed><hr><img><input><link><meta><param><source><track><wbr></div>`)\n}",
+      "codeSha256": "8a8a0bfce670274c2a6a91ed39fb1878aa999545320734fb15b4f49c1a17f6ba",
+      "referenceMap": {
+        "version": 3,
+        "sources": ["NativeSsr.vue"],
+        "names": [],
+        "mappings": "",
+        "sourcesContent": [
+          "<div><area><base><br><col><embed><hr><img><input><link><meta><param><source><track><wbr></div>"
+        ]
+      },
+      "referenceMapSha256": "71b72b6bffc216418507a63256dd0027ae7d2798d2a47c3d378e2c11d3eed789"
+    },
+    {
+      "id": "class-root",
+      "source": "<div class=\" a  b \"/>",
+      "sourceSha256": "9b63719c81e5c22f2ffb4b2b78e0b601231f3c41ed8dad3ebeff3988cf8c8508",
+      "referenceCode": "import { mergeProps as _mergeProps } from \"vue\"\nimport { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<div${_ssrRenderAttrs(_mergeProps({ class: \"a b\" }, _attrs))}></div>`)\n}",
+      "referenceCodeSha256": "577d934cf54ebe9ab0bd57ee74e7cbb81a7d084df60e57818e323303840ee9b6",
+      "referenceMap": {
+        "version": 3,
+        "sources": ["NativeSsr.vue"],
+        "names": [],
+        "mappings": ";;;;6CAAK,KAAK,EAAC,KAAQ",
+        "sourcesContent": ["<div class=\" a  b \"/>"]
+      },
+      "referenceMapSha256": "de22dfdf59adc29aed2e3009596f114d429c996cdd870128ee726523ce6d3993",
+      "code": "import { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\nimport { mergeProps as _mergeProps } from \"vue\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<div${_ssrRenderAttrs(_mergeProps({ class: \"a b\" }, _attrs))}></div>`)\n}",
+      "codeSha256": "9e24914ef969d571dc69bcc9346a504095615d9e598cc5bd919a09599dbb6007"
+    },
+    {
+      "id": "class-root-props",
+      "source": "<div title=\"before\" class=\" a\tb \" id=\"authored\"/>",
+      "sourceSha256": "130666421932aeb20f820ff66fa59edf640d4eb0b493957f1c4a17eb894e6e64",
+      "referenceCode": "import { mergeProps as _mergeProps } from \"vue\"\nimport { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<div${_ssrRenderAttrs(_mergeProps({\n    title: \"before\",\n    class: \"a b\",\n    id: \"authored\"\n  }, _attrs))}></div>`)\n}",
+      "referenceCodeSha256": "4165b3ef1b9db7d502f159a7dbda0dacdf4e30be6a143271cd5c0a19426a4122",
+      "referenceMap": {
+        "version": 3,
+        "sources": ["NativeSsr.vue"],
+        "names": [],
+        "mappings": ";;;;;IAAK,KAAK,EAAC,QAAQ;IAAC,KAAK,EAAC,KAAO;IAAC,EAAE,EAAC,UAAU",
+        "sourcesContent": ["<div title=\"before\" class=\" a\tb \" id=\"authored\"/>"]
+      },
+      "referenceMapSha256": "08689f5f6c45ebbad6bb7d437cd5b2e06d0f18648829357f880890c0c7884aab",
+      "code": "import { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\nimport { mergeProps as _mergeProps } from \"vue\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<div${_ssrRenderAttrs(_mergeProps({\n    title: \"before\",\n    class: \"a b\",\n    id: \"authored\"\n  }, _attrs))}></div>`)\n}",
+      "codeSha256": "e0b29c7b464ca1dc7720f1e8ee647ef99b0e1f9c1d6eca56751cd4081d717bc6"
+    },
+    {
+      "id": "class-nested",
+      "source": "<div><span class=\" a\tb\nc\rd\fe \"/></div>",
+      "sourceSha256": "03b6c9652eba0175db30a904803659c1cb3dd409854c4036e59ec9b76c11aa37",
+      "referenceCode": "import { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<div${_ssrRenderAttrs(_attrs)}><span class=\"a b c d e\"></span></div>`)\n}",
+      "referenceCodeSha256": "de9fa59ee7cbc72b5fba09a4833e61a82611866d4bd28220b189a6e1a0d1edb2",
+      "referenceMap": {
+        "version": 3,
+        "sources": ["NativeSsr.vue"],
+        "names": [],
+        "mappings": "",
+        "sourcesContent": ["<div><span class=\" a\tb\nc\rd\fe \"/></div>"]
+      },
+      "referenceMapSha256": "536d23ff8d1444eb6cedb7218303c0813d9c2ade0bb3487248b952ddd7c9ee99",
+      "code": "import { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<div${_ssrRenderAttrs(_attrs)}><span class=\"a b c d e\"></span></div>`)\n}",
+      "codeSha256": "de9fa59ee7cbc72b5fba09a4833e61a82611866d4bd28220b189a6e1a0d1edb2"
+    },
+    {
+      "id": "class-fragment",
+      "source": "<div class=\" a  b \"/><span class=\" c d \"/>",
+      "sourceSha256": "4bd35e05c7756508bb662b276949eb764246bcced552c415d0d00aa5c02574ad",
+      "referenceCode": "\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<!--[--><div class=\"a b\"></div><span class=\"c d\"></span><!--]-->`)\n}",
+      "referenceCodeSha256": "4651956639136a072244124ede0c0f32a06b82f76190cdba3d877c785eb5b12c",
+      "referenceMap": {
+        "version": 3,
+        "sources": ["NativeSsr.vue"],
+        "names": [],
+        "mappings": "",
+        "sourcesContent": ["<div class=\" a  b \"/><span class=\" c d \"/>"]
+      },
+      "referenceMapSha256": "4dee85f252cea0267048e3baee5ab433846d02bfe107a8286790b59a0cf2b2d1",
+      "code": "\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<!--[--><div class=\"a b\"></div><span class=\"c d\"></span><!--]-->`)\n}",
+      "codeSha256": "4651956639136a072244124ede0c0f32a06b82f76190cdba3d877c785eb5b12c"
+    },
+    {
+      "id": "class-root-bare",
+      "source": "<div class/>",
+      "sourceSha256": "ca63b56ae28f6211227bec9753449029864d9f604bfe5e0b34de416ee4b0468d",
+      "referenceCode": "import { mergeProps as _mergeProps } from \"vue\"\nimport { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<div${_ssrRenderAttrs(_mergeProps({ class: \"\" }, _attrs))}></div>`)\n}",
+      "referenceCodeSha256": "1283a000b1e096d877edcc846768a80078a2ca8b4e377ad74c2d7900e9d03581",
+      "referenceMap": {
+        "version": 3,
+        "sources": ["NativeSsr.vue"],
+        "names": [],
+        "mappings": ";;;;6CAAK,KAAK,EAAL,EAAK",
+        "sourcesContent": ["<div class/>"]
+      },
+      "referenceMapSha256": "e0b6785383d41484dce1b2b20a44d16273e790380209ae5d8661a1a177210f4b",
+      "code": "import { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\nimport { mergeProps as _mergeProps } from \"vue\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<div${_ssrRenderAttrs(_mergeProps({ class: \"\" }, _attrs))}></div>`)\n}",
+      "codeSha256": "c912061cbb0c910b208c57d33fec13c284ad8f50f8439dbb945368524a8fd555"
+    },
+    {
+      "id": "class-root-empty",
+      "source": "<div class=\"\"/>",
+      "sourceSha256": "f168740cfae02784af18c478426ce4bdb408550c746bf13ef8ac140a8eb6d4ee",
+      "referenceCode": "import { mergeProps as _mergeProps } from \"vue\"\nimport { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<div${_ssrRenderAttrs(_mergeProps({ class: \"\" }, _attrs))}></div>`)\n}",
+      "referenceCodeSha256": "1283a000b1e096d877edcc846768a80078a2ca8b4e377ad74c2d7900e9d03581",
+      "referenceMap": {
+        "version": 3,
+        "sources": ["NativeSsr.vue"],
+        "names": [],
+        "mappings": ";;;;6CAAK,KAAK,EAAC,EAAE",
+        "sourcesContent": ["<div class=\"\"/>"]
+      },
+      "referenceMapSha256": "5e4efde4a5672fbfbbc084db629644a2bcdf835e8d55f18220ad2abc67bf9fb9",
+      "code": "import { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\nimport { mergeProps as _mergeProps } from \"vue\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<div${_ssrRenderAttrs(_mergeProps({ class: \"\" }, _attrs))}></div>`)\n}",
+      "codeSha256": "c912061cbb0c910b208c57d33fec13c284ad8f50f8439dbb945368524a8fd555"
+    },
+    {
+      "id": "class-nested-bare",
+      "source": "<div><span class/></div>",
+      "sourceSha256": "9abace9043302da3eeee26eea5daa65fbad60761102bcfb09ebc9567fc003890",
+      "referenceCode": "import { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<div${_ssrRenderAttrs(_attrs)}><span class></span></div>`)\n}",
+      "referenceCodeSha256": "c16596dc67e285c1a503caf8f4a999bca6fb0694c788af8ee50beb75573e2cda",
+      "referenceMap": {
+        "version": 3,
+        "sources": ["NativeSsr.vue"],
+        "names": [],
+        "mappings": "",
+        "sourcesContent": ["<div><span class/></div>"]
+      },
+      "referenceMapSha256": "36ba06c7a8f655ef768e5187e03946bed2fb342304e4460c5840227ca52e6cba",
+      "code": "import { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<div${_ssrRenderAttrs(_attrs)}><span class></span></div>`)\n}",
+      "codeSha256": "c16596dc67e285c1a503caf8f4a999bca6fb0694c788af8ee50beb75573e2cda"
+    },
+    {
+      "id": "class-nested-empty",
+      "source": "<div><span class=\"\"/></div>",
+      "sourceSha256": "c13fa9d30fabb48d41c46f81886a13c5ec310027d1f82a29a0c1d2036cb70a21",
+      "referenceCode": "import { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<div${_ssrRenderAttrs(_attrs)}><span class=\"\"></span></div>`)\n}",
+      "referenceCodeSha256": "201687868c085095b03a50fd8be18f2cf4e447b88fee762cb02e486b928b1a41",
+      "referenceMap": {
+        "version": 3,
+        "sources": ["NativeSsr.vue"],
+        "names": [],
+        "mappings": "",
+        "sourcesContent": ["<div><span class=\"\"/></div>"]
+      },
+      "referenceMapSha256": "a4cc184c6e138da4efbf69eeb235b257f208188baf136818e93d672b8d0e0814",
+      "code": "import { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<div${_ssrRenderAttrs(_attrs)}><span class=\"\"></span></div>`)\n}",
+      "codeSha256": "201687868c085095b03a50fd8be18f2cf4e447b88fee762cb02e486b928b1a41"
+    },
+    {
+      "id": "class-entities",
+      "source": "<div><span class=\" a&amp;amp;b &#32; &quot;&lt;&gt;&#39; \"/></div>",
+      "sourceSha256": "055de349d1a370540017e7160deb6b577dee1699efa1b28a5cbcfb742bc76751",
+      "referenceCode": "import { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<div${_ssrRenderAttrs(_attrs)}><span class=\"a&amp;amp;b &quot;&lt;&gt;&#39;\"></span></div>`)\n}",
+      "referenceCodeSha256": "868618a3bea116831dce53e7aeba5e670f438d77a222a711d6d30ee882e888ff",
+      "referenceMap": {
+        "version": 3,
+        "sources": ["NativeSsr.vue"],
+        "names": [],
+        "mappings": "",
+        "sourcesContent": ["<div><span class=\" a&amp;amp;b &#32; &quot;&lt;&gt;&#39; \"/></div>"]
+      },
+      "referenceMapSha256": "ca9fbbb2995e5564961f081adbfecbb245e1f7606d3c6bde717bf8cd7a5f7f84",
+      "code": "import { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<div${_ssrRenderAttrs(_attrs)}><span class=\"a&amp;amp;b &quot;&lt;&gt;&#39;\"></span></div>`)\n}",
+      "codeSha256": "868618a3bea116831dce53e7aeba5e670f438d77a222a711d6d30ee882e888ff"
+    },
+    {
+      "id": "class-unquoted",
+      "source": "<div class=ready />",
+      "sourceSha256": "7749d569109977b15393d1ea9f4b61d4a2d5bdb250db460db1aae097a217fa71",
+      "referenceCode": "import { mergeProps as _mergeProps } from \"vue\"\nimport { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<div${_ssrRenderAttrs(_mergeProps({ class: \"ready\" }, _attrs))}></div>`)\n}",
+      "referenceCodeSha256": "23af192c6d076120d565b8679a097cbea5dd9b061f14bdbadd6081fc8d403ea3",
+      "referenceMap": {
+        "version": 3,
+        "sources": ["NativeSsr.vue"],
+        "names": [],
+        "mappings": ";;;;6CAAK,KAAK,EAAC,OAAK",
+        "sourcesContent": ["<div class=ready />"]
+      },
+      "referenceMapSha256": "81871dd660987d634215ce46fecdfb0b0ebfed3666a8742f24d26183fe536ec8",
+      "code": "import { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\nimport { mergeProps as _mergeProps } from \"vue\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<div${_ssrRenderAttrs(_mergeProps({ class: \"ready\" }, _attrs))}></div>`)\n}",
+      "codeSha256": "d2be083534676ed076a9c0864c8b330786b5df33aa33351dd9b322370a37f7f8"
+    },
+    {
+      "id": "class-unicode-trim",
+      "source": "<div class=\"﻿ 雪🌸 ﻿\"/>",
+      "sourceSha256": "06f8b9e1618087272649038e5418607583a98030a4980e27db05066da1e7e283",
+      "referenceCode": "import { mergeProps as _mergeProps } from \"vue\"\nimport { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<div${_ssrRenderAttrs(_mergeProps({ class: \"雪🌸\" }, _attrs))}></div>`)\n}",
+      "referenceCodeSha256": "1b81d9559af0ec9ba9fb87d1b7ee201555447f75ddcab1853ca686185b6e90c3",
+      "referenceMap": {
+        "version": 3,
+        "sources": ["NativeSsr.vue"],
+        "names": [],
+        "mappings": ";;;;6CAAK,KAAK,EAAC,MAAU",
+        "sourcesContent": ["<div class=\"﻿ 雪🌸 ﻿\"/>"]
+      },
+      "referenceMapSha256": "51ecc8ec56e25b9ceeecb2855628ef02e09fd7e2a0f03bed6a0b1830104747b4",
+      "code": "import { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\nimport { mergeProps as _mergeProps } from \"vue\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<div${_ssrRenderAttrs(_mergeProps({ class: \"雪🌸\" }, _attrs))}></div>`)\n}",
+      "codeSha256": "c6bc0c1e86f73a113a90769de128dcd6b1eb371f4aa3875bbe1a9de5917005a7"
+    },
+    {
+      "id": "class-unicode-inner",
+      "source": "<div><span class=\"a b﻿c​de\"/></div>",
+      "sourceSha256": "a586c19588699c5fbd9b1a439e1dca29d50a3ca521c712f324b5d1c9d87758f7",
+      "referenceCode": "import { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<div${_ssrRenderAttrs(_attrs)}><span class=\"a b﻿c​de\"></span></div>`)\n}",
+      "referenceCodeSha256": "6f6c1c2c89ec6c7766041ede5548543d8c01ae164065a26dd6de8345db8c2a3a",
+      "referenceMap": {
+        "version": 3,
+        "sources": ["NativeSsr.vue"],
+        "names": [],
+        "mappings": "",
+        "sourcesContent": ["<div><span class=\"a b﻿c​de\"/></div>"]
+      },
+      "referenceMapSha256": "ad28d6aae16e93f1659d5756c132ae5cfe7a935e6d026e71e2fd2abaf9506199",
+      "code": "import { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<div${_ssrRenderAttrs(_attrs)}><span class=\"a b﻿c​de\"></span></div>`)\n}",
+      "codeSha256": "6f6c1c2c89ec6c7766041ede5548543d8c01ae164065a26dd6de8345db8c2a3a"
+    },
+    {
+      "id": "class-void",
+      "source": "<div><br class=\" a  b \"/></div>",
+      "sourceSha256": "ee456219d003c2ebc0de0838f60798daa5abd416ba4c919a0c8a50c8ca06d949",
+      "referenceCode": "import { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<div${_ssrRenderAttrs(_attrs)}><br class=\"a b\"></div>`)\n}",
+      "referenceCodeSha256": "b5e6168fbb55b8fdd03f9e677a4a3b74b7af96216d0a08954808de4a9019f98a",
+      "referenceMap": {
+        "version": 3,
+        "sources": ["NativeSsr.vue"],
+        "names": [],
+        "mappings": "",
+        "sourcesContent": ["<div><br class=\" a  b \"/></div>"]
+      },
+      "referenceMapSha256": "98b1aa3947b9cb96d65293c69656ad25d18e769795f5413c60ef154e148e3aaa",
+      "code": "import { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<div${_ssrRenderAttrs(_attrs)}><br class=\"a b\"></div>`)\n}",
+      "codeSha256": "b5e6168fbb55b8fdd03f9e677a4a3b74b7af96216d0a08954808de4a9019f98a"
+    },
+    {
+      "id": "class-comment-root",
+      "source": "<!--kept--><div class=\" a  b \"/>",
+      "sourceSha256": "0b21b7794d1b897bfe177cb0391028da48a544efafdaabab81521a311fa0a27b",
+      "referenceCode": "import { mergeProps as _mergeProps } from \"vue\"\nimport { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<!--[--><!--kept--><div${_ssrRenderAttrs(_mergeProps({ class: \"a b\" }, _attrs))}></div><!--]-->`)\n}",
+      "referenceCodeSha256": "4fbbd3179d8a843bac2d9b82896a2ec1a2bbed58daaca4ca915794800cfc185a",
+      "referenceMap": {
+        "version": 3,
+        "sources": ["NativeSsr.vue"],
+        "names": [],
+        "mappings": ";;;;gEAAgB,KAAK,EAAC,KAAQ",
+        "sourcesContent": ["<!--kept--><div class=\" a  b \"/>"]
+      },
+      "referenceMapSha256": "6ce0aca036792dac1474e783ff4a1e9be9ac62fb45cd83b4218d741f3e5c7dd0",
+      "code": "import { ssrRenderAttrs as _ssrRenderAttrs } from \"@vue/server-renderer\"\nimport { mergeProps as _mergeProps } from \"vue\"\n\nexport function ssrRender(_ctx, _push, _parent, _attrs) {\n  _push(`<!--[--><!--kept--><div${_ssrRenderAttrs(_mergeProps({ class: \"a b\" }, _attrs))}></div><!--]-->`)\n}",
+      "codeSha256": "f7b887359330affb165e9e21fa7868de614081ef90422ad41af73e66fb8d6fe7"
+    }
+  ]
+}

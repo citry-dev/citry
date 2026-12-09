@@ -4,8 +4,8 @@
 
 use crate::lane::TransformContext;
 use crate::{ElementNode, PropNode, RuntimeHelper};
-use vize_s0::String;
-use vize_s0::ToCompactString;
+use vize_l0::String;
+use vize_l0::ToCompactString;
 
 /// Check if element has v-once directive
 pub fn has_v_once(el: &ElementNode<'_>) -> bool {
@@ -17,8 +17,8 @@ pub fn has_v_once(el: &ElementNode<'_>) -> bool {
 /// Remove v-once directive from element
 pub fn remove_v_once(el: &mut ElementNode<'_>) {
     let mut i = 0;
-    while i < el.props.len() {
-        if let PropNode::Directive(dir) = &el.props[i]
+    while let Some(prop) = el.props.get(i) {
+        if let PropNode::Directive(dir) = prop
             && dir.name == "once"
         {
             el.props.remove(i);
@@ -56,7 +56,7 @@ mod tests {
     use super::has_v_once;
     use crate::TemplateChildNode;
     use crate::parser::parse;
-    use vize_s0::Allocator;
+    use vize_l0::Allocator;
 
     #[test]
     fn test_has_v_once() {

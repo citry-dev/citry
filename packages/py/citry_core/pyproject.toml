@@ -81,6 +81,10 @@ cache-keys = [
     { file = "../../../crates/**/Cargo.toml" },
     { file = "../../../third_party/rust/vize_atelier_core/**/*.rs" },
     { file = "../../../third_party/rust/vize_atelier_core/Cargo.toml" },
-    { file = "../../../third_party/rust/vize_s1_to_s2/**/*.rs" },
-    { file = "../../../third_party/rust/vize_s1_to_s2/Cargo.toml" },
+    { file = "../../../third_party/rust/vize_atelier_dom/**/*.rs" },
+    { file = "../../../third_party/rust/vize_atelier_dom/Cargo.toml" },
+    { file = "../../../third_party/rust/vize_l1_to_l2/**/*.rs" },
+    { file = "../../../third_party/rust/vize_l1_to_l2/Cargo.toml" },
+    { file = "../../../third_party/rust/vize_l4/**/*.rs" },
+    { file = "../../../third_party/rust/vize_l4/Cargo.toml" },
 ]

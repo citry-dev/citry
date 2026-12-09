@@ -7,6 +7,7 @@
 mod comment_rewrite;
 mod generate;
 pub(crate) mod helpers;
+mod prefix_bindings;
 pub(crate) mod prefix_context;
 mod prefix_visitor;
 pub(crate) mod scope_prefix;
@@ -17,16 +18,12 @@ use crate::{
 
 use super::{context::CodegenContext, helpers::escape_js_string};
 
-pub(crate) use comment_rewrite::convert_line_comments_to_block;
+pub use comment_rewrite::convert_line_comments_to_block;
+pub use generate::generate_event_handler;
+pub(crate) use generate::is_member_handler;
 use scope_prefix::{contains_slot_param_scope_prefix, strip_scope_prefixes_for_slot_params};
-use vize_s0::String;
-use vize_s0::ToCompactString;
-
-#[allow(unused_imports)]
-pub use generate::{
-    generate_event_handler, generate_simple_expression_with_prefix, is_inline_handler,
-    is_simple_member_expression,
-};
+use vize_l0::String;
+use vize_l0::ToCompactString;
 
 /// Generate expression node (simple or compound).
 pub fn generate_expression(ctx: &mut CodegenContext, expr: &ExpressionNode<'_>) {
@@ -45,6 +42,10 @@ pub fn generate_compound_expression(
     ctx: &mut CodegenContext,
     compound: &CompoundExpressionNode<'_>,
 ) {
+    let grouped = compound.is_jsx_child_value && compound.jsx_child_needs_grouping;
+    if grouped {
+        ctx.push("(");
+    }
     for child in compound.children.iter() {
         match child {
             CompoundExpressionChild::Simple(exp) => {
@@ -60,6 +61,9 @@ pub fn generate_compound_expression(
             | CompoundExpressionChild::Interpolation(_)
             | CompoundExpressionChild::Text(_) => {}
         }
+    }
+    if grouped {
+        ctx.push(")");
     }
 }
 
@@ -85,21 +89,16 @@ pub fn generate_simple_expression(ctx: &mut CodegenContext, exp: &SimpleExpressi
             content = convert_line_comments_to_block(&content);
         }
 
-        // Record a source-map anchor from this generated expression back to its
-        // template position before any of its bytes are written. Dynamic
-        // expressions are the highest-value mapping target (a debugger steps
-        // from generated `_ctx.foo` back to template `foo`), and this is the
-        // single chokepoint every dynamic expression flows through. No-op unless
-        // the `source_map` flag is on.
-        ctx.record_mapping(exp.loc.span.start);
-
         // Replace generated scope prefixes when X is a known slot/v-for parameter.
         // This handles destructured variables that the transform phase
         // incorrectly prefixed because it didn't know the scope.
         if ctx.has_slot_params() && contains_slot_param_scope_prefix(&content) {
-            ctx.push(&strip_scope_prefixes_for_slot_params(ctx, &content));
-        } else {
-            ctx.push(&content);
+            content = strip_scope_prefixes_for_slot_params(ctx, &content);
         }
+        // Span-carrying emission: the expression and every identifier the
+        // rewrite scoped map back to their authored bytes (a debugger steps
+        // from generated `_ctx.foo` to template `foo`). This is the chokepoint
+        // ordinary dynamic expressions flow through; no-op without maps.
+        ctx.push_expression(&content, exp.loc.span);
     }
 }

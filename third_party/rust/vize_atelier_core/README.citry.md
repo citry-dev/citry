@@ -1,13 +1,15 @@
 # Citry's patched copy of `vize_atelier_core`
 
 This directory is a locally patched copy of the upstream
-`vize_atelier_core` 0.420.0 crate. It is not wholly Citry-authored and is not a
-separate hosted fork. The source came from the crates.io archive whose
-SHA-256 is
-`8db1544b90c72dbe51fe237437ff296d59934e44af7b99686f02cf09d0298d4e`; the
+`vize_atelier_core` 0.868.0 crate. It is not wholly Citry-authored and is
+not a separate hosted fork. The source came from the crates.io archive
+whose SHA-256 is
+`159e451c5f78a945bfb6f6fca8c5b3136c12adccaf5be455636c48d3478b8745`; the
 upstream repository is <https://github.com/ubugeeei-prod/vize> at commit
-`b7b308966c9baf4aa32d053448dc6d5ace6359c2`. Citry identifies the patched
-package as `0.420.0+citry.7`.
+`977ba67874aa9db7ad244812a3e2496da64247dc`. Citry identifies the patched
+package as `0.868.0+citry.1`. The four patched vize crates
+(`vize_atelier_core`, `vize_atelier_dom`, `vize_l1_to_l2`, and `vize_l4`)
+share one version, so it moves when any of them changes.
 
 The registry archive's `Cargo.toml.orig` is preserved byte-for-byte as
 `Cargo.upstream.toml`, because Cargo reserves `Cargo.toml.orig` when building
@@ -16,69 +18,75 @@ commit.
 
 Relative to that archive, the Citry delta is:
 
-- `Cargo.toml`: records the local `0.420.0+citry.7` package version (the two
-  patched crates share one version, so it moves when either changes),
-  registers the `v_for_unwrapped_runtime_directives`,
-  `event_handler_statements`, and `event_key_modifiers` regression targets,
-  depends on `htmlize` 1.1.0 (already a dependency of `vize_armature`) for
-  `src/entity.rs`, and drops the upstream `davinci` benchmark target because
-  its source is not included here.
-- `src/codegen/helpers.rs`: `escape_js_string` escapes the text it is given
-  without decoding it, because the parser has already decoded text and
-  attribute values, so a written `&amp;#40;` shows `&#40;`, as in Vue and the
-  browser. It drops the upstream `decode_html_entities` helper, which only
-  it used.
-- `src/codegen/element/block.rs` and `src/codegen/element/inline.rs`: escape
-  a static `is` on `<component>` for its string literal.
+- `Cargo.toml`: records the local `0.868.0+citry.1` package version,
+  registers the `event_handler_statements`, `event_key_modifiers`, and
+  `v_for_unwrapped_runtime_directives` regression targets, depends on
+  `vize_l1` 0.868.0 (already a dependency of `vize_armature`) for
+  `src/entity.rs`, and drops the upstream `davinci` benchmark target and its
+  source.
+- `src/codegen/helpers.rs`, `src/codegen/helpers/escape_gate.rs`, and
+  `src/codegen/helpers/creusot.rs`: `escape_js_string` escapes the text it
+  is given without decoding it, because the parser has already decoded text
+  and attribute values, so a written `&amp;#40;` shows `&#40;`, as in Vue
+  and the browser. The upstream `decode_html_entities` helper, which only it
+  used, is removed. The fast-path check in `escape_gate.rs` no longer flags
+  `&`, and its comments and the Creusot proof's definition of a rewritten
+  character (in `escape_gate.rs` and `creusot.rs`) describe the escape
+  alone. Creusot is the tool upstream uses to prove that check correct.
 - `src/entity.rs` and `src/lib.rs`: add `authored_expression_text` and
   `authored_expression_str`, which return the text Vue reads from an
   expression written in the template: a directive value decoded by the
-  HTML attribute rule, and an interpolation's text by the text rule.
-- `src/lane/element.rs` (`transform_interpolation`): decodes an
-  interpolation's character references by the text rule, which the parser
-  leaves as written, so `{{ 'a &amp; b' }}` shows `a & b` as in Vue.
+  HTML attribute rule, and an interpolation's text by the text rule. Each
+  character reference is decoded once, by `vize_l1`'s decoder, the one the
+  parser itself uses.
 - `src/codegen/expression/generate.rs`, `src/codegen/props/events.rs`,
   `src/codegen/props/v_model.rs`, `src/codegen/slots/params.rs`,
   `src/lane/context.rs`, `src/lane/element.rs`,
-  `src/lane/patterned_template.rs`, `src/lane/structural.rs`,
-  `src/lane/structural_keys.rs`, `src/lane/traverse.rs`,
-  `src/steps/expression.rs`, `src/steps/legacy.rs`, `src/steps/text.rs`,
-  `src/steps/v_memo.rs`, `src/steps/v_model.rs`, and `src/steps/v_slot.rs`:
-  where a step reads an expression back from the template source by its
-  span, it reads it through `authored_expression_text`, so it sees the
-  decoded text that the parser hands over for a simple expression.
-  Arguments and other names stay as written. Only the slot-parameter and
-  `v-model` update-handler read-backs changed output in testing; the other
-  read-backs decode too, so a compound expression that reaches one reads
-  the same text, though no test input reached them. `take_structural_directive` takes the allocator for the
-  decoded copy.
-- `src/codegen/element/directives.rs`: emits custom-directive modifier names as
-  quoted and escaped JavaScript object keys.
-- `src/codegen/props/v_model.rs`: emits `v-model` modifier names as quoted and
-  escaped JavaScript object keys.
-- `src/codegen/v_for/generate.rs`: keeps a keyed single child inside the
-  per-row Fragment while still applying the child's custom-directive,
-  `v-model`, and `v-show` wrappers and matching closing calls to that child.
-- `src/codegen/v_for/helpers.rs`: adds the `has_element_key` helper used by
-  the loop generator to detect static and `:key` bindings.
+  `src/lane/patterned_template/syntax.rs`, `src/lane/structural.rs`,
+  `src/lane/traverse.rs`, `src/steps/expression/normalize.rs`,
+  `src/steps/legacy.rs`, `src/steps/text.rs`, `src/steps/v_memo.rs`,
+  `src/steps/v_model.rs`, and `src/steps/v_slot.rs`: where a step reads an
+  expression back from the template source by its span, it reads it through
+  `authored_expression_text`, so it sees the same decoded text that the
+  parser hands over for a simple expression. Arguments and other names stay
+  as written. `take_structural_directive` takes the allocator for the
+  decoded copy. Two read-backs still use the text as written, because they
+  only ask whether the text is a simple identifier: one in
+  `src/codegen/patch_flag/authored_const.rs` and one in
+  `src/codegen/props/scan.rs`. An identifier written with a character
+  reference there only loses an optimization; the output stays valid.
+- `src/codegen/element/directives.rs`: writes every custom-directive
+  modifier name as a quoted and escaped JavaScript object key. A modifier
+  name is authored text: the parser reports a `"` in an attribute name but
+  keeps it in the name, and upstream escapes a quoted key only when it holds
+  a backslash, so `v-foo.a"b` would end the string early. Vue writes an
+  identifier key bare (`{ bar: true }`), so the output differs from Vue in
+  spelling only. The `vize_l4` DOM emitter uses the same rule. Because of
+  it, the upstream test
+  `empty_directive_values::empty_custom_values_preserve_whole_argument_and_modifier_positions`,
+  which expects `{ bar: true }`, fails on purpose.
+- `src/codegen/v_for/generate.rs` and `src/codegen/v_for/helpers.rs`: keep
+  a keyed single child of `<template v-for>` inside the per-row Fragment
+  rather than making it the row's root. The template key identifies the
+  row, and the child key can independently identify a lifecycle revision
+  within that row. `has_element_key` detects a static `key` and a `:key`
+  binding.
 - `src/codegen/v_if/branch.rs`: keeps a keyed single child inside the
-  conditional branch Fragment rather than treating the child as the branch's
-  identity.
+  conditional branch Fragment rather than treating the child as the
+  branch's identity.
 - `src/steps/expression.rs`, `src/steps/expression/rewrite.rs`,
   `src/steps/expression/reparse.rs`, `src/steps/expression/parse_checks.rs`,
-  `src/steps/expression/shape_checks.rs`, and
-  `src/steps/expression/inline_handler.rs`: read text as a list of
+  `src/steps/expression/inline_handler.rs`, and
+  `src/steps/expression/collector/setup_write.rs`: read text as a list of
   statements only for an event handler that contains `;`, as
   `@vue/compiler-core` does, and report every other statement as an invalid
-  expression, in the TypeScript fallback too. The handler reference and
-  function checks also require the parsed expression to be the whole text, so
-  `a; b()` is compiled as two statements rather than passed on as the
-  reference `a`. With `is_ts`, both checks read the text after its
-  TypeScript syntax is removed, so `foo!` is still the reference `foo`. For
-  `() => a(); b()` this departs from Vue, whose function check reads only
-  the first statement and writes text that does not parse.
-- `src/codegen.rs`, `src/codegen/expression.rs`, and
-  `src/codegen/expression/generate.rs`: write line comments in an event
+  expression, in the TypeScript fallback too. Upstream accepts a statement
+  in any position and then writes it where only an expression is valid,
+  such as `$event => (if (ok) run())`. `rewrite_expression` and
+  `rewrite_reparsed` take the rule as an `as_raw_statements` argument;
+  `setup_write.rs` holds unit tests that call `rewrite_expression`.
+- `src/codegen/expression/generate.rs` and
+  `src/steps/expression/inline_handler.rs`: write line comments in an event
   handler as block comments, so a trailing `// note` cannot hide the closing
   `}` of `$event => {...}` or the `,` before the next prop.
 - `src/codegen/props/events.rs` and `src/codegen/patch_flag.rs`: keep a key
@@ -88,14 +96,14 @@ Relative to that archive, the Citry delta is:
   when its handler key, lowercased, is `onkeyup`, `onkeydown`, or
   `onkeypress`. On a dynamic event name, `.left` and `.right` are checked
   both as keys and as mouse buttons. A click with a dropped key modifier
-  keeps Vue's patch flag without hydration. Two differences from Vue remain:
-  `.native` is dropped as an option (Vue reads it as a key name), and a click
-  with `.native` still sets `NEED_HYDRATION`. Citry's template parser
-  rejects `.native` on a non-keyboard event.
-- `tests/v_for_unwrapped_runtime_directives.rs`: adds regression coverage for
-  custom, `v-show`, and `v-model` directives in unwrapped loops, modifier-key
-  escaping, keyed loop and conditional children, mixed directives, and ordinary
-  versus multi-child loop shapes.
+  keeps Vue's patch flag without hydration. Two differences from Vue
+  remain: `.native` is dropped as an option (Vue reads it as a key name),
+  and a click with `.native` still sets `NEED_HYDRATION`. Citry's template
+  parser rejects `.native` on a non-keyboard event.
+- `tests/v_for_unwrapped_runtime_directives.rs`: adds regression coverage
+  for custom, `v-show`, and `v-model` directives in unwrapped loops,
+  modifier-key escaping, keyed loop and conditional children, mixed
+  directives, and ordinary versus multi-child loop shapes.
 - `tests/event_key_modifiers.rs`: adds regression coverage for key, mouse
   button, and unknown modifiers on keyboard, non-keyboard, component, and
   dynamic events, compared with the output of `@vue/compiler-dom` 3.5.42.
@@ -104,5 +112,10 @@ Relative to that archive, the Citry delta is:
   conditions, and loop sources (with and without TypeScript), for handlers
   that start with a function, for a TypeScript handler reference, and for
   trailing line comments with and without identifier prefixing.
+
+The crate's unit tests and several upstream integration tests do not build
+from the registry archive, which leaves out their dev-dependencies (`insta`,
+`davinci_harness`, `vize_l1_to_l2`) and the fixture files they read from the
+upstream repository. That is the same for the unpatched archive.
 
 All other source and test files are the upstream crate as archived above.

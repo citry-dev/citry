@@ -1,12 +1,12 @@
 //! Element transformation functions.
 
-use vize_s0::{Box, String, Vec, capitalize, is_builtin_directive, is_native_tag};
+use vize_l0::{Box, String, Vec, capitalize, is_builtin_directive, is_platform_tag};
 
+use crate::codegen::{escape_js_string, is_dynamic_component, is_valid_js_identifier};
 use crate::errors::ErrorCode;
-use crate::steps::expression::process_inline_handler;
+use crate::steps::expression::process_model_handler;
 use crate::steps::v_model::{
-    generate_model_assignment_handler, model_update_listener_name,
-    supports_plain_element_model_argument,
+    generate_model_assignment_handler, model_update_event, supports_plain_element_model_argument,
 };
 use crate::steps::v_slot::validate_v_slot_usage;
 use crate::{
@@ -16,22 +16,20 @@ use crate::{
 
 use super::{ExitFns, TransformContext};
 
+mod custom_directive;
 mod directive_expressions;
-
+mod frozen;
+mod vapor_runtime_props;
+mod vapor_static_style;
+mod vue_is;
 use directive_expressions::process_directive_expressions;
-
-fn is_dynamic_component(el: &ElementNode<'_>) -> bool {
-    el.tag == "component" || (el.tag == "Component" && has_is_attribute(el))
-}
-
 /// Transform element node
 pub fn transform_element<'a>(
     ctx: &mut TransformContext<'a>,
     el: &mut Box<'a, ElementNode<'a>>,
 ) -> Option<ExitFns<'a>> {
-    maybe_promote_element_to_component(ctx, el);
+    frozen::resolve_identity(ctx, el);
     validate_v_slot_usage(ctx, el);
-
     // Process props and directives
     process_element_props(ctx, el);
 
@@ -41,7 +39,7 @@ pub fn transform_element<'a>(
             ctx.helper(RuntimeHelper::CreateElementVNode);
         }
         ElementType::Component => {
-            if is_dynamic_component(el) {
+            if is_dynamic_component(el, ctx.source) {
                 return None;
             }
 
@@ -82,7 +80,7 @@ fn maybe_promote_element_to_component(
         return;
     }
 
-    if is_native_tag(el.tag) {
+    if is_platform_tag(el.tag) {
         return;
     }
 
@@ -124,7 +122,7 @@ fn is_registered_component(ctx: &TransformContext<'_>, tag: &str) -> bool {
     }
 
     if tag.contains('-') || tag.contains('_') {
-        let camel = vize_s0::camelize(tag);
+        let camel = vize_l0::camelize(tag);
         if ctx.is_component_registered(camel.as_str()) {
             return true;
         }
@@ -139,11 +137,15 @@ fn is_registered_component(ctx: &TransformContext<'_>, tag: &str) -> bool {
 
 /// Process element properties and directives
 fn process_element_props<'a>(ctx: &mut TransformContext<'a>, el: &mut Box<'a, ElementNode<'a>>) {
+    let runtime_only =
+        (ctx.options.vapor && !ctx.options.ssr && el.tag_type == ElementType::Element)
+            .then(|| vapor_runtime_props::RuntimeOnlyContext::new(el));
     if el.props.is_empty()
-        || !el
-            .props
-            .iter()
-            .any(|prop| matches!(prop, PropNode::Directive(_)))
+        || (runtime_only.is_none()
+            && !el
+                .props
+                .iter()
+                .any(|prop| matches!(prop, PropNode::Directive(_))))
     {
         return;
     }
@@ -167,19 +169,44 @@ fn process_element_props<'a>(ctx: &mut TransformContext<'a>, el: &mut Box<'a, El
         }
     }
 
-    // Process directive expressions with _ctx prefix if needed
-    if ctx.options.prefix_identifiers || ctx.options.is_ts {
-        process_directive_expressions(ctx, el);
+    // Process directive expressions with _ctx prefix if needed. That pass
+    // drops the retained AST, so it folds literal styles itself; otherwise
+    // the loop below finds the candidate.
+    let prefixed = ctx.options.prefix_identifiers || ctx.options.is_ts;
+    if prefixed {
+        process_directive_expressions(ctx, el, runtime_only.is_some());
     }
+    let fold_style = runtime_only.is_some() && !prefixed;
+    let mut style = None;
 
     // Collect indices of v-model directives to process (skip in vapor mode)
     let mut model_indices: std::vec::Vec<usize> = std::vec::Vec::new();
-    for (i, prop) in el.props.iter().enumerate() {
+    for (i, prop) in el.props.iter_mut().enumerate() {
+        if let PropNode::Attribute(attr) = prop {
+            if let Some(runtime_only) = runtime_only
+                && runtime_only.matches(attr.name)
+            {
+                *prop = vapor_runtime_props::RuntimeOnlyContext::directive(ctx, attr);
+            }
+            // A converted attribute is always a built-in `v-bind`: unlike an
+            // authored directive it cannot register helpers or v-model work.
+            continue;
+        }
         if let PropNode::Directive(dir) = prop {
             match dir.name {
                 "model" if !ctx.options.vapor => {
                     model_indices.push(i);
                 }
+                "bind" => {
+                    if fold_style
+                        && style.is_none()
+                        && let Some(css) = vapor_static_style::literal_css(dir)
+                    {
+                        style = Some((i, css));
+                    }
+                }
+                // Built-ins skip the directive-set lookup below.
+                "on" => {}
                 "slot" => {
                     ctx.helper(RuntimeHelper::RenderSlot);
                 }
@@ -187,14 +214,13 @@ fn process_element_props<'a>(ctx: &mut TransformContext<'a>, el: &mut Box<'a, El
                 // No need to add to ctx.directives (which would use resolveDirective)
                 "show" => {}
                 // Handle custom directives - register them for resolveDirective
-                _ if !is_builtin_directive(dir.name) => {
-                    ctx.helper(RuntimeHelper::WithDirectives);
-                    ctx.helper(RuntimeHelper::ResolveDirective);
-                    ctx.add_directive(dir.name);
-                }
+                _ if !is_builtin_directive(dir.name) => custom_directive::register(ctx, dir),
                 _ => {}
             }
         }
+    }
+    if let Some((index, css)) = style {
+        vapor_static_style::fold_at(ctx, el, index, &css);
     }
 
     // Collect all v-model data first, then modify props
@@ -203,7 +229,7 @@ fn process_element_props<'a>(ctx: &mut TransformContext<'a>, el: &mut Box<'a, El
         value_exp: String,
         raw_value_exp: String,
         prop_name: String,
-        event_name: String,
+        update_event: String,
         handler: String,
         dir_loc: SourceLocation,
         modifiers_obj: Option<String>,
@@ -281,7 +307,7 @@ fn process_element_props<'a>(ctx: &mut TransformContext<'a>, el: &mut Box<'a, El
                 });
 
             let named_model = is_component || dir.arg.is_some();
-            let event_name = model_update_listener_name(named_model.then_some(prop_name.as_str()));
+            let update_event = model_update_event(named_model.then_some(prop_name.as_str()));
 
             // Build handler expression
             let handler = if is_component {
@@ -318,7 +344,13 @@ fn process_element_props<'a>(ctx: &mut TransformContext<'a>, el: &mut Box<'a, El
                     .iter()
                     .map(|m| {
                         let mut item = String::with_capacity(m.content.len() + 6);
-                        item.push_str(m.content);
+                        if is_valid_js_identifier(m.content) {
+                            item.push_str(m.content);
+                        } else {
+                            item.push('"');
+                            item.push_str(&escape_js_string(m.content));
+                            item.push('"');
+                        }
                         item.push_str(": true");
                         item
                     })
@@ -349,7 +381,7 @@ fn process_element_props<'a>(ctx: &mut TransformContext<'a>, el: &mut Box<'a, El
                 value_exp,
                 raw_value_exp,
                 prop_name,
-                event_name,
+                update_event,
                 handler,
                 dir_loc,
                 modifiers_obj,
@@ -384,7 +416,7 @@ fn process_element_props<'a>(ctx: &mut TransformContext<'a>, el: &mut Box<'a, El
         let mut replacements = std::vec::Vec::with_capacity(static_vmodel.len());
         for data in static_vmodel.iter() {
             let prop_atom = ctx.interner.intern(&data.prop_name);
-            let event_atom = ctx.interner.intern(&data.event_name[2..]);
+            let event_atom = ctx.interner.intern(&data.update_event);
             let mut generated = std::vec::Vec::with_capacity(3);
             let value_prop = PropNode::Directive(Box::new_in(
                 DirectiveNode {
@@ -422,7 +454,7 @@ fn process_element_props<'a>(ctx: &mut TransformContext<'a>, el: &mut Box<'a, El
                 SimpleExpressionNode::new(handler, false, data.dir_loc.clone()),
                 &allocator,
             ));
-            let processed_handler = process_inline_handler(ctx, &raw_handler_expr);
+            let processed_handler = process_model_handler(ctx, &raw_handler_expr);
 
             let event_prop = PropNode::Directive(Box::new_in(
                 DirectiveNode {
@@ -499,14 +531,14 @@ fn process_element_props<'a>(ctx: &mut TransformContext<'a>, el: &mut Box<'a, El
                 SimpleExpressionNode::new(handler, false, data.dir_loc.clone()),
                 &allocator,
             ));
-            let processed_handler = process_inline_handler(ctx, &raw_handler_expr);
+            let processed_handler = process_model_handler(ctx, &raw_handler_expr);
             let event_prop = PropNode::Directive(Box::new_in(
                 DirectiveNode {
                     name: "on",
                     raw_name: None,
                     arg: Some(ExpressionNode::Simple(Box::new_in(
                         SimpleExpressionNode::new(
-                            ctx.interner.intern(&data.event_name[2..]),
+                            ctx.interner.intern(&data.update_event),
                             true,
                             data.dir_loc.clone(),
                         ),
@@ -533,21 +565,6 @@ pub fn transform_interpolation<'a>(
 ) {
     ctx.helper(RuntimeHelper::ToDisplayString);
 
-    // The parser keeps an interpolation's text as written, while Vue decodes
-    // its character references by the text rule before it reads the
-    // JavaScript, so `{{ 'a &amp; b' }}` shows `a & b`.
-    if let ExpressionNode::Simple(simple) = &mut interp.content
-        && simple.content.contains('&')
-    {
-        let decoded = crate::entity::decode_html_text_entities(simple.content);
-        if decoded.as_str() != simple.content {
-            simple.content = ctx.allocator.alloc_str(decoded.as_str());
-            // Drop the retained parse, which read the text as written, so the
-            // expression is parsed again from the decoded text.
-            simple.js_ast = None;
-        }
-    }
-
     // Process the expression to add _ctx. prefix and/or strip TypeScript if needed
     if ctx.options.prefix_identifiers || ctx.options.is_ts {
         use crate::steps::expression::process_expression;
@@ -557,5 +574,4 @@ pub fn transform_interpolation<'a>(
 }
 
 #[cfg(test)]
-#[allow(clippy::disallowed_macros)]
 mod tests;

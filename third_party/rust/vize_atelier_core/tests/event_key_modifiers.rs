@@ -145,7 +145,7 @@ const CASES: &[(&str, &str)] = &[
 
 /// Compile the way Citry does: identifiers prefixed, JavaScript expressions.
 fn compile(source: &str) -> String {
-    let allocator = vize_s0::Allocator::new();
+    let allocator = vize_l0::Allocator::new();
     let (mut root, parse_errors) = parse(&allocator, source);
     assert!(parse_errors.is_empty(), "Parse errors: {parse_errors:?}");
     let options = TransformOptions {

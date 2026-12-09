@@ -16,6 +16,9 @@
 //! #1533 fidelity scope) — `medium`'s only rewritten identifiers are
 //! handler values, so its test pins that gap exactly instead of dodging
 //! the fixture silently.
+#![expect(clippy::string_slice, reason = "tests assert by panicking")]
+#![expect(clippy::expect_used, reason = "tests assert by panicking")]
+#![expect(clippy::indexing_slicing, reason = "tests assert by panicking")]
 
 use davinci_harness::fixtures::{LADDER, template_block};
 use vize_atelier_core::{CodegenOptions, CodegenResult, ErrorCode, TransformOptions, generate};
@@ -130,7 +133,7 @@ fn ladder_template(name: &str) -> &'static str {
 /// those surface as recoverable `ExtendPoint` notes, so only real errors
 /// are asserted away.
 fn compile_with_map(src: &str, filename: &str) -> CodegenResult {
-    let allocator = vize_s0::Allocator::new();
+    let allocator = vize_l0::Allocator::new();
     let (mut root, errors) = vize_atelier_core::parse(&allocator, src);
     let fatal: Vec<_> = errors
         .iter()

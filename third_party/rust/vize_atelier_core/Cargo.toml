@@ -11,9 +11,9 @@
 
 [package]
 edition = "2024"
-rust-version = "1.95.0"
+rust-version = "1.100.0"
 name = "vize_atelier_core"
-version = "0.420.0+citry.7"
+version = "0.868.0+citry.1"
 build = false
 autolib = false
 autobins = false
@@ -29,15 +29,32 @@ repository = "https://github.com/ubugeeei-prod/vize"
 stability = "alpha-supported"
 
 [features]
-davinci-differential = []
+davinci-differential = ["legacy-differential"]
 legacy = [
     "vize_relief/_legacy",
     "vize_armature/legacy",
 ]
+legacy-differential = []
 
 [lib]
 name = "vize_atelier_core"
 path = "src/lib.rs"
+
+[[example]]
+name = "fuzz_expression_10401_profile"
+path = "examples/fuzz_expression_10401_profile.rs"
+
+[[test]]
+name = "event_handler_statements"
+path = "tests/event_handler_statements.rs"
+
+[[test]]
+name = "event_key_modifiers"
+path = "tests/event_key_modifiers.rs"
+
+[[test]]
+name = "v_for_unwrapped_runtime_directives"
+path = "tests/v_for_unwrapped_runtime_directives.rs"
 
 [[test]]
 name = "concatenated_string_bind_patch_flags"
@@ -48,17 +65,17 @@ name = "conditional_named_slots"
 path = "tests/conditional_named_slots.rs"
 
 [[test]]
-name = "davinci_s2_transform"
-path = "tests/davinci_s2_transform.rs"
+name = "davinci_l2_transform"
+path = "tests/davinci_l2_transform.rs"
 
 [[test]]
-name = "davinci_s2_transform_corpus"
-path = "tests/davinci_s2_transform_corpus.rs"
-required-features = ["davinci-differential"]
+name = "davinci_l2_transform_corpus"
+path = "tests/davinci_l2_transform_corpus.rs"
+required-features = ["legacy-differential"]
 
 [[test]]
-name = "davinci_s2_transform_vue2"
-path = "tests/davinci_s2_transform_vue2.rs"
+name = "davinci_l2_transform_vue2"
+path = "tests/davinci_l2_transform_vue2.rs"
 required-features = ["legacy"]
 
 [[test]]
@@ -70,6 +87,10 @@ name = "dynamic_bind_on_argument"
 path = "tests/dynamic_bind_on_argument.rs"
 
 [[test]]
+name = "dynamic_model_arguments"
+path = "tests/dynamic_model_arguments.rs"
+
+[[test]]
 name = "dynamic_slot_forwarding"
 path = "tests/dynamic_slot_forwarding.rs"
 
@@ -78,16 +99,8 @@ name = "dynamic_v_model_argument"
 path = "tests/dynamic_v_model_argument.rs"
 
 [[test]]
-name = "v_for_unwrapped_runtime_directives"
-path = "tests/v_for_unwrapped_runtime_directives.rs"
-
-[[test]]
-name = "event_handler_statements"
-path = "tests/event_handler_statements.rs"
-
-[[test]]
-name = "event_key_modifiers"
-path = "tests/event_key_modifiers.rs"
+name = "empty_directive_values"
+path = "tests/empty_directive_values.rs"
 
 [[test]]
 name = "expression_guard_regex"
@@ -104,6 +117,10 @@ path = "tests/expression_nesting_guard_backslash_escapes.rs"
 [[test]]
 name = "expression_nesting_guard_type_angles"
 path = "tests/expression_nesting_guard_type_angles.rs"
+
+[[test]]
+name = "fuzz_oom_js_ts_expression_7350"
+path = "tests/fuzz_oom_js_ts_expression_7350.rs"
 
 [[test]]
 name = "fuzz_slow_unit_js_ts_expression_3712"
@@ -126,6 +143,42 @@ name = "fuzz_slow_unit_js_ts_expression_5733"
 path = "tests/fuzz_slow_unit_js_ts_expression_5733.rs"
 
 [[test]]
+name = "fuzz_slow_unit_js_ts_expression_6122"
+path = "tests/fuzz_slow_unit_js_ts_expression_6122.rs"
+
+[[test]]
+name = "fuzz_slow_unit_js_ts_expression_6401"
+path = "tests/fuzz_slow_unit_js_ts_expression_6401.rs"
+
+[[test]]
+name = "fuzz_slow_unit_js_ts_expression_7116"
+path = "tests/fuzz_slow_unit_js_ts_expression_7116.rs"
+
+[[test]]
+name = "fuzz_slow_unit_js_ts_expression_7275"
+path = "tests/fuzz_slow_unit_js_ts_expression_7275.rs"
+
+[[test]]
+name = "fuzz_slow_unit_js_ts_expression_9931"
+path = "tests/fuzz_slow_unit_js_ts_expression_9931.rs"
+
+[[test]]
+name = "fuzz_slow_units_js_ts_expression_10407_10937_11053"
+path = "tests/fuzz_slow_units_js_ts_expression_10407_10937_11053.rs"
+
+[[test]]
+name = "fuzz_stack_overflow_js_ts_expression_12772"
+path = "tests/fuzz_stack_overflow_js_ts_expression_12772.rs"
+
+[[test]]
+name = "fuzz_stack_overflow_js_ts_expression_7808"
+path = "tests/fuzz_stack_overflow_js_ts_expression_7808.rs"
+
+[[test]]
+name = "inline_template_alias_reactivity"
+path = "tests/inline_template_alias_reactivity.rs"
+
+[[test]]
 name = "legacy_event_modifiers"
 path = "tests/legacy_event_modifiers.rs"
 
@@ -134,12 +187,28 @@ name = "legacy_filters"
 path = "tests/legacy_filters.rs"
 
 [[test]]
+name = "legacy_slot_binding_handoff_8142"
+path = "tests/legacy_slot_binding_handoff_8142.rs"
+
+[[test]]
 name = "legacy_template_sugar"
 path = "tests/legacy_template_sugar.rs"
 
 [[test]]
+name = "lint_pragma_comments"
+path = "tests/lint_pragma_comments.rs"
+
+[[test]]
+name = "n8n_branch_key_modes"
+path = "tests/n8n_branch_key_modes.rs"
+
+[[test]]
 name = "scoped_slot_shadowing"
 path = "tests/scoped_slot_shadowing.rs"
+
+[[test]]
+name = "slot_text_raw_compat"
+path = "tests/slot_text_raw_compat.rs"
 
 [[test]]
 name = "upstream_pure_comment_assertion"
@@ -162,65 +231,96 @@ name = "v_once_prop_keys"
 path = "tests/v_once_prop_keys.rs"
 
 [dependencies.compact_str]
-version = "=0.10.0"
+version = "0.10.0"
 features = ["serde"]
 
-[dependencies.htmlize]
-version = "=1.1.0"
-features = ["unescape"]
-
 [dependencies.memoffset]
-version = "=0.9.1"
+version = "0.9.1"
 
 [dependencies.oxc_allocator]
-version = "=0.142.0"
+version = "0.142.0"
 
 [dependencies.oxc_ast]
-version = "=0.142.0"
+version = "0.142.0"
 
 [dependencies.oxc_ast_visit]
-version = "=0.142.0"
+version = "0.142.0"
 
 [dependencies.oxc_codegen]
-version = "=0.142.0"
+version = "0.142.0"
 
 [dependencies.oxc_diagnostics]
-version = "=0.142.0"
+version = "0.142.0"
 
 [dependencies.oxc_parser]
-version = "=0.142.0"
+version = "=0.868.0"
+package = "vize_oxc_parser"
 
 [dependencies.oxc_semantic]
-version = "=0.142.0"
+version = "0.142.0"
 
 [dependencies.oxc_span]
-version = "=0.142.0"
+version = "0.142.0"
 
 [dependencies.oxc_syntax]
-version = "=0.142.0"
+version = "0.142.0"
 
 [dependencies.oxc_transformer]
-version = "=0.142.0"
+version = "0.142.0"
 
 [dependencies.serde]
-version = "=1.0.228"
+version = "1.0.229"
 features = ["derive"]
 
 [dependencies.serde_json]
-version = "=1.0.149"
+version = "1.0.157"
 
 [dependencies.thiserror]
-version = "=2.0.20"
+version = "2.0.21"
 
 [dependencies.vize_armature]
-version = "=0.420.0"
+version = "=0.868.0"
 
 [dependencies.vize_croquis]
-version = "=0.420.0"
+version = "=0.868.0"
+
+[dependencies.vize_l0]
+version = "=0.868.0"
+
+[dependencies.vize_l1]
+version = "=0.868.0"
+
+[dependencies.vize_l2]
+version = "=0.868.0"
 
 [dependencies.vize_relief]
-version = "=0.420.0"
+version = "=0.868.0"
 
-[dependencies.vize_s0]
-version = "=0.420.0"
-package = "vize_carton"
+[lints.clippy]
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+expect_used = "deny"
+get_unwrap = "deny"
+indexing_slicing = "deny"
+manual_bit_width = "deny"
+panic = "deny"
+panic_in_result_fn = "deny"
+string_slice = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+unwrap_used = "deny"
+wildcard_imports = "deny"
+with_capacity_zero = "deny"
+
+[lints.rust]
+raw_borrows_via_references = "warn"
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+priority = 0
+check-cfg = [
+    "cfg(coverage)",
+    "cfg(creusot)",
+    "cfg(kani)",
+]
