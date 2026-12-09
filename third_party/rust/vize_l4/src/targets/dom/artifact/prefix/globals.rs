@@ -9,7 +9,23 @@ pub(crate) fn is_global_allowed(name: &str) -> bool {
     vize_l0::template_globals::is_vue_template_global(name)
         || matches!(
             name,
-            "require"
+            // Citry: the browser globals and constructors vize 0.420.0
+            // also left unprefixed. Vue's own list leaves them out, but
+            // Citry templates have used them (`new window.FormData(...)`),
+            // and prefixing them as `_ctx.window` breaks those templates.
+            "Function"
+                | "Promise"
+                | "Proxy"
+                | "Reflect"
+                | "WeakMap"
+                | "WeakSet"
+                | "window"
+                | "document"
+                | "navigator"
+                | "globalThis"
+                | "exports"
+                | "module"
+                | "require"
                 | "arguments"
                 | "import"
                 | "_ctx"

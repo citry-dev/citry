@@ -103,6 +103,15 @@ Relative to that archive, the Citry delta is:
 - `src/codegen/v_if/branch.rs`: keeps a keyed single child inside the
   conditional branch Fragment rather than treating the child as the
   branch's identity.
+- `src/steps/expression/scope.rs` (`is_template_global`): leaves
+  `window`, `document`, `navigator`, `globalThis`, `Function`, `Promise`,
+  `Proxy`, `Reflect`, `WeakMap`, `WeakSet`, `exports` and `module`
+  unprefixed in a template expression, as vize 0.420.0 did. Vue's own list
+  of globals leaves them out and reads them from the component
+  (`_ctx.window`), which breaks Citry templates that write, for example,
+  `new window.FormData($event.target)`. `vize_l4` makes the same change.
+  `crates/citry_vue_compiler/tests/host_globals.rs` covers both code
+  paths.
 - `src/steps/expression.rs`, `src/steps/expression/rewrite.rs`,
   `src/steps/expression/reparse.rs`, `src/steps/expression/parse_checks.rs`,
   `src/steps/expression/inline_handler.rs`, and

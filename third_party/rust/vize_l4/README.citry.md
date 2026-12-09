@@ -107,6 +107,17 @@ Relative to that archive, the Citry delta is:
     the text without that whitespace when the span covers only part of a
     value (such as a `v-for` alias), when the value ends in a line
     comment, or when a reference decodes to whitespace at either end.
+- `src/targets/dom/artifact/prefix/globals.rs` (`is_global_allowed`):
+  leaves `window`, `document`, `navigator`, `globalThis`, `Function`,
+  `Promise`, `Proxy`, `Reflect`, `WeakMap`, `WeakSet`, `exports` and
+  `module` unprefixed in a template expression, as vize 0.420.0 did. Vue's
+  own list of globals leaves them out and reads them from the component
+  (`_ctx.window`), which breaks Citry templates that write, for example,
+  `new window.FormData($event.target)`. `vize_atelier_core` makes the same
+  change. The list of globals that may be folded into constants stays
+  upstream's.
+  `crates/citry_vue_compiler/tests/host_globals.rs` covers both code
+  paths.
 - `src/targets/dom/artifact/prefix.rs`, `prefix/rewrite.rs`,
   `prefix/rewrite/reparse.rs`, `prefix/handler.rs`, and `on/wrapped.rs`:
   apply the same statement rule as the patched `vize_atelier_core`, and
