@@ -74,7 +74,7 @@ Line numbers are on `main` at `c6bf31ead`.
 
 Citry compiles Vue templates with vize, a Rust port of Vue's compiler. Five
 of its crates are patched copies in `third_party/rust/`; the rest come
-from crates.io (`Cargo.toml:174-179` lists them with `vize_l1`).
+from crates.io (`Cargo.toml:174-179` lists the five, plus `vize_l1`).
 
 - vize condenses by default, and Citry never asks it not to (the
   `DomCompilerOptions` that `compile_on_stack` passes in
@@ -82,10 +82,20 @@ from crates.io (`Cargo.toml:174-179` lists them with `vize_l1`).
 - vize has two implementations of the rule. Its parser (`vize_armature`)
   has a `WhitespaceStrategy` option whose `Preserve` value calls
   `preserve_whitespace` instead of `condense_whitespace`
-  (`third_party/rust/vize_armature/src/parser.rs:268-276`). The newer code
-  path runs a second copy in `vize_l1_to_l2`
-  (`third_party/rust/vize_l1_to_l2/src/lower/text/condense.rs`, from
-  `plan_whitespace`), which has no option; it only stops inside `<pre>`.
+  (`third_party/rust/vize_armature/src/parser.rs:268-276`). In vize
+  0.868.0 that function follows Vue's own `preserve`: it drops
+  whitespace-only text at the start and end of an element and of the
+  template, and turns other whitespace-only text into one space
+  (`third_party/rust/vize_armature/src/parser/whitespace.rs:218-241`).
+  This plan was written against vize 0.420.0, whose `Preserve` skipped
+  condensing entirely; the parts below that rely on that need checking
+  again before they are built. The newer code path runs a second copy
+  (`plan_whitespace` in
+  `third_party/rust/vize_l1_to_l2/src/lower/text/condense.rs`), which has
+  no option; it only stops inside `<pre>` and `<textarea>`. With any
+  whitespace strategy other than `Condense`, `vize_atelier_dom` skips that
+  path and compiles on the older one
+  (`third_party/rust/vize_atelier_dom/src/compile/stage_options.rs`).
   `parser_options` in `vize_atelier_dom` fills the parser options with
   defaults apart from the HTML table rules
   (`third_party/rust/vize_atelier_dom/src/compile/stage_options.rs`).
@@ -337,7 +347,7 @@ The maintainer chose **Option 3**, with these parts:
      the hydration plan, which today skip text and so may line up by
      accident), the `v-pre` check `newer_code_path_compiles_v_pre`
      and the direct `vize_l1_to_l2::lower` call behind the authored text
-     plan (`lower` takes no options today, so it needs the
+     plan (`lower` has no whitespace option today, so it needs the
      same patch as the condense pass).
 
    **The patched copy of `vize_atelier_dom`.** Citry already keeps a

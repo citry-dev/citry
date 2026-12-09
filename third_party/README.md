@@ -28,9 +28,15 @@ Third-party dependencies are organized by language:
 
 ### Patched Vize compiler crates
 
-Vize is the Rust port of Vue's template compiler that Citry uses. Citry keeps
-local, patched copies of five Vize 0.868.0 crates under `rust/`. Each comes
-from its crates.io source archive:
+Citry needs fixes that upstream vize does not have yet, so it keeps
+patched copies of five vize 0.868.0 crates under `rust/`. Each is built
+from its crates.io source archive.
+
+vize is a Rust port of Vue's template compiler. It compiles a template
+into a render function (the JavaScript that builds a component's
+elements). The newer code path (`vize_l1_to_l2`, then `vize_l4`) handles
+most templates. When `vize_l4` refuses a template (reports that it cannot
+write it), `vize_atelier_core` compiles it on the older code path.
 
 | Crate | What it does | Archive SHA-256 |
 | --- | --- | --- |
@@ -40,17 +46,18 @@ from its crates.io source archive:
 | [`vize_l1_to_l2`](rust/vize_l1_to_l2/README.citry.md) | turns the parsed template into the operations `vize_l4` writes from | `f212ee2aa6fb323d59b5c4005f7ee28f0da482c1fe3238c981bd96c1bcc75282` |
 | [`vize_l4`](rust/vize_l4/README.citry.md) | writes the render function on the newer code path | `4d36773c05b22479042c37ef03a85d0090531dc07c5a87dd3b0c6cce8f010276` |
 
-All five archives come from the upstream Vize repository at commit
+The archives were packaged from the upstream vize repository at commit
 `977ba67874aa9db7ad244812a3e2496da64247dc`
-([`ubugeeei-prod/vize`](https://github.com/ubugeeei-prod/vize/commit/977ba67874aa9db7ad244812a3e2496da64247dc)).
-Citry identifies the patched packages as version `0.868.0+citry.1`. They are
-MIT-licensed; each crate's `README.citry.md` (linked in the table) records
+([`ubugeeei-prod/vize`](https://github.com/ubugeeei-prod/vize/commit/977ba67874aa9db7ad244812a3e2496da64247dc))
+with uncommitted changes in the tree, so each archive, not the commit, is
+the source. Citry names the patched packages `0.868.0+citry.1`. They are
+MIT-licensed. Each crate's `README.citry.md` (linked in the table) lists
 every change Citry made and why.
 
-When `citry_vue_compiler` consumes these source dependencies, Cargo compiles
-them into `citry_core`. They have no separate publication or deployment. The
-local copies are updated intentionally and should be removed when the fixes
-ship in a compatible released Vize version and the Citry regression tests pass.
+Cargo builds these crates into `citry_core` as dependencies of
+`citry_vue_compiler`; Citry does not publish them on their own. Update a
+copy only on purpose, and remove it when a released vize contains the same
+fix and Citry's regression tests pass against that release.
 
 ## Adding a new submodule
 

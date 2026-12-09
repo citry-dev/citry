@@ -4,17 +4,18 @@
 
 ### Changed
 
-- Vue templates now compile with vize 0.868.0, the Rust port of Vue's
-  compiler, up from 0.420.0. Citry keeps its own fixes to vize. Two
-  results change, because vize now follows Vue more closely:
-  - `v-on="listeners"` on a component call delivers an event named with
-    a capital letter, such as `fooBar`, to the child's
-    `emit("fooBar")`, as in Vue.
-  - An attribute or directive name that holds a quote, such as
-    `v-foo:a"b`, fails to compile with a clear error. Such a name used
-    to compile to JavaScript that did not run.
-- citry-core now builds with `serde_json` 1.0.157, which fixes
-  RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659.
+- Vue templates now compile with vize 0.868.0 (up from 0.420.0), the
+  Rust port of Vue's compiler. Two results differ:
+  - On a component tag, `v-on="listeners"` now calls a listener whose
+    name has a capital letter, such as `fooBar`, when the child runs
+    `emit("fooBar")`, as in Vue. Before, the child's `emit` did not
+    reach it.
+  - A name that holds a quote, such as the directive `v-foo:a"b`, now
+    fails to compile with an error. Before, it compiled to JavaScript
+    that did not run.
+- citry-core now builds with `serde_json` 1.0.157, which fixes three
+  `serde_json` security advisories (RUSTSEC-2026-0649,
+  RUSTSEC-2026-0650 and RUSTSEC-2026-0659).
 
 ## v2.1.2
 

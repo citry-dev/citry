@@ -318,11 +318,11 @@ fn parse_generated_template<'a>(
         template,
         ParserOptions {
             is_native_tag: Some(is_element_tag),
-            // Build the tree the browser builds from the same markup (implied
-            // `tbody` and `tr`, and elements the browser moves out of a
-            // table), as the patched compile
-            // does, so the element walk and the hydration plan match the
-            // render and the page.
+            // Build the tree the browser builds from the same markup
+            // (an implied `tbody` and `tr`, and elements the browser
+            // moves out of a table), as the patched vize_atelier_dom
+            // does, so the element walk and the hydration plan match
+            // the render and the page.
             html_tree_construction: true,
             ..ParserOptions::default()
         },
@@ -656,6 +656,8 @@ fn compile_on_stack(request: CompileRequest) -> CompileArtifact {
     if compile_errors.is_empty()
         && !newer_code_path_compiles_v_pre(&transformed_template, &probe_matcher)
     {
+        // The code keeps the name vize's newer code path had when it was
+        // added, so diagnostic codes stay stable.
         diagnostics.push(diag(
             "compile",
             "V_PRE_NEEDS_S2_LANE",
@@ -799,8 +801,9 @@ fn compile_on_stack(request: CompileRequest) -> CompileArtifact {
 /// template that uses `v-pre`.
 ///
 /// Vize compiles on the newer code path when it can and falls back to its
-/// older code generator, `vize_atelier_core`, when the emitter refuses. That fallback types the tags inside
-/// `v-pre` as live Vue (`<slot>` as an outlet, `<component>` as dynamic),
+/// older code generator, `vize_atelier_core`, when the emitter refuses.
+/// That fallback types the tags inside `v-pre` as live Vue (`<slot>` as
+/// an outlet, `<component>` as dynamic),
 /// unlike Vue 3.5, so a `v-pre` template it would compile is refused here
 /// instead. The probe uses the options and custom elements Citry compiles
 /// with; a template whose text does not contain `v-pre` skips the probe,

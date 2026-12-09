@@ -295,10 +295,11 @@ fn emit_dom_source_with_options_and_observer_into<'a, O: PassObserver, L: EmitBo
                 experimental_in_tag_comments: options.experimental_in_tag_comments,
                 syntax,
                 // Citry: read the template as the browser's HTML parser
-                // does, as the patched vize_atelier_dom parser does. Citry's
-                // server writes HTML from this render and Vue hydrates the
-                // page the browser built from it, so the render must create
-                // the `tbody` and `tr` the browser adds.
+                // does; the patched vize_atelier_dom turns on the same
+                // option for the older code path. Citry's server writes
+                // HTML from this render and Vue attaches to the page the
+                // browser built from it, so the render must create the
+                // `tbody` and `tr` the browser adds.
                 html_tree_construction: true,
             },
             caps,

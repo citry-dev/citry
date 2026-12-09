@@ -3409,7 +3409,7 @@ what Vue's first render would create. The HTML needs the comment markers Vue
 looks for, and every attribute that hydration does not rewrite must already
 hold Vue's value. Both depend on the render function the compiler emitted,
 not on the template text alone. For example, the patched compiler (Citry's
-modified copy of the vize compiler, `third_party/rust/vize_atelier_core`)
+patched copies of the vize crates under `third_party/rust/`)
 keeps a child with its own `:key` inside a per-row Fragment in `<template v-for>`,
 while upstream Vue would render the child directly. A constant binding such
 as `:data-x="1"` is compiled as static and is never rewritten.
@@ -3424,11 +3424,13 @@ byte offsets into `transformedTemplate`, and `originalStart`/`originalEnd`
 are offsets into the template Citry passed to the compiler. Element positions
 are opening-tag spans, except for the parser-implied elements described
 next, and `path` matches the artifact's `elements[].path`.
-The template parser adds a `tbody` around a table's direct rows and a `tr`
-around direct cells, as the browser's HTML parser does. Vue's own compiler
-builds a template as written; Citry's patched copies of the Vize crates turn
-these browser rules on. Such an element has no authored tag, so its record
-keeps its `path` but has no `originalStart`/`originalEnd`.
+The parser adds a `tbody` around rows written directly in a table, and
+a `tr` around cells written directly in a table or in a `thead`,
+`tbody`, or `tfoot`, as the browser's HTML parser does. Such an element
+has no authored tag, so its record keeps its `path` but has no
+`originalStart`/`originalEnd`. Vue's own compiler builds a template as
+written; Citry's patched copies of the vize crates turn these browser
+rules on.
 
 `anchors` lists each marker the render function creates, keyed to the
 opening tag of the construct that creates it:

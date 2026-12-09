@@ -6145,7 +6145,8 @@ mod tests {
     fn a_cell_written_in_a_row_group_is_written_inside_the_tr_the_browser_adds() {
         // The browser adds a `tr` around a cell written directly in a
         // `thead`, `tbody` or `tfoot`; the render adds it too, so the server
-        // writes the cell instead of leaving the section for Vue.
+        // writes the cell instead of leaving the whole section for Vue to
+        // build in the browser.
         for (template, expected) in [
             (
                 "<main><table><thead><th>h</th></thead></table></main>",
