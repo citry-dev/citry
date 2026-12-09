@@ -79,6 +79,7 @@ from citry._nested_declarations import _schema_field_names
 from citry._vue import native_render as _native_render
 from citry._vue import native_walk as _native_walk
 from citry.attrs import (
+    _VUE_REF_ATTR_NAMES,
     C_ELEMENT_HANDLER_FIX,
     C_ELEMENT_MARKER_FIX,
     TEMPLATE_EMPTY_VALUE,
@@ -1255,6 +1256,16 @@ class ElementAttrsNode(Node):
             ),
             None,
         )
+        # A `c-ref` attribute lets Python data choose the `setup()` value
+        # that Vue replaces with this element, so it is refused the same way.
+        self._vue_ref_attr_key = next(
+            (
+                resolved_key
+                for attr, resolved_key in zip(attrs, self._resolved_keys, strict=True)
+                if attr.key.startswith("c-") and str.lower(resolved_key) in _VUE_REF_ATTR_NAMES
+            ),
+            None,
+        )
         self._has_runtime_events_candidate = self._has_spread or any(
             attr.key.startswith(("@c-", ":c-"))
             or attr.key.lower().startswith("data-cev-")
@@ -1336,6 +1347,16 @@ class ElementAttrsNode(Node):
             for key in resolved
         )
 
+    def _reject_vue_ref_attr(self) -> None:
+        """Raise `ValueError` for a `c-ref` attribute, whose value would choose a Vue ref name."""
+        name = self._vue_ref_attr_key
+        msg = (
+            f"c-{name} on <{self.tag_name}> lets a Python value choose which of the component's own values "
+            f'Vue replaces with this element. Write {name}="name" with a plain text value in the template '
+            "instead."
+        )
+        raise ValueError(msg)
+
     def _resolve(self, context: CitryContext) -> dict[str, Any]:
         """
         Collect the attribute contributions and merge them into one dict.
@@ -1349,6 +1370,8 @@ class ElementAttrsNode(Node):
         # so a `c-v-if`-style attribute fails on every page, with or without Vue.
         if self._vue_code_attr_key is not None:
             raise vue_code_error(self._vue_code_attr_key, tag_name=self.tag_name, origin="c-attr")
+        if self._vue_ref_attr_key is not None:
+            self._reject_vue_ref_attr()
         if not self._has_spread:
             items: list[tuple[str, Any]] = []
             for attr, resolved_key, template_empty in zip(
@@ -1437,7 +1460,7 @@ class ElementAttrsNode(Node):
     def _format(
         self,
         resolved: Mapping[str, Any],
-        context: CitryContext,
+        context: CitryContext,  # noqa: ARG002 - the capture subclass overrides this signature and uses it
         *,
         validate_keys: bool = True,
     ) -> RenderPart:
@@ -1481,54 +1504,29 @@ class ElementAttrsNode(Node):
                 validate_html_attr_name(key, where=f"attributes resolved for <{self.tag_name}>")
         formatter = format_attrs if validate_keys else _format_resolved_attrs_to_str
 
-        # Common case: no attribute value is a nested-template render, so the
-        # whole dict formats in a single pass. Doing it per key (the mixed-case
-        # path below) would escape, join, and concatenate once per attribute,
-        # which is the dominant per-element cost on a big page.
-        if not any(isinstance(value, CitryRender) for value in resolved.values()):
-            chunk = formatter(resolved)
-            result = (" " + chunk) if chunk else ""
-            if (
-                cache_key is not None
-                and type(result) is str
-                and _has_default_attr_formatting(_format_resolved_attrs_to_str)
-            ):
-                # Only misses take the lock. Eviction/insertion must be one
-                # operation so simultaneous misses retain at most 256 entries.
-                with _attrs_output_cache_lock:
-                    if cache_key not in _attrs_output_cache and len(_attrs_output_cache) >= 256:
-                        _attrs_output_cache.pop(next(iter(_attrs_output_cache)))
-                    _attrs_output_cache[cache_key] = result
-            return result
-
-        # Mixed: a nested-template value (`c-foo="<div>...</div>"`) keeps its
-        # parts so components inside it stay deferred and render through the
-        # queue. Format the runs of plain attributes around it in one call each.
-        parts: list[RenderPart] = []
-        plain: dict[str, Any] = {}
-
-        def flush_plain() -> None:
-            if plain:
-                chunk = formatter(plain)
-                if chunk:
-                    parts.append(" " + chunk)
-                plain.clear()
-
-        for key, value in resolved.items():
-            if isinstance(value, CitryRender):
-                flush_plain()
-                parts.append(f' {escape(key)}="')
-                parts.append(value)
-                parts.append('"')
-            else:
-                plain[key] = value
-        flush_plain()
-
-        if not parts:
-            return ""
-        if all(isinstance(part, str) for part in parts):
-            return "".join(str(part) for part in parts)
-        return CitryRender(parts=parts, context=context)
+        # The whole dict formats in a single pass. A rendered-markup value (a
+        # `CitryRender`, such as `c-foo="<>...</>"` or a component input that
+        # holds one) goes through the same formatter as every other value, as
+        # on the capture path. The formatter escapes its HTML as attribute
+        # text, so a `"` from `Markup` or a slot inside it cannot end the
+        # attribute and add a new one. Every route onto these nodes (foreign
+        # spans, a slot rendered outside a component render) writes its
+        # attribute values here; only `#c-key` has its own writer,
+        # `ElementKeyNode`.
+        chunk = formatter(resolved)
+        result = (" " + chunk) if chunk else ""
+        if (
+            cache_key is not None
+            and type(result) is str
+            and _has_default_attr_formatting(_format_resolved_attrs_to_str)
+        ):
+            # Only misses take the lock. Eviction/insertion must be one
+            # operation so simultaneous misses retain at most 256 entries.
+            with _attrs_output_cache_lock:
+                if cache_key not in _attrs_output_cache and len(_attrs_output_cache) >= 256:
+                    _attrs_output_cache.pop(next(iter(_attrs_output_cache)))
+                _attrs_output_cache[cache_key] = result
+        return result
 
     def __repr__(self) -> str:
         return f"ElementAttrsNode(attrs={len(self.attrs)}, used_vars={self.used_vars})"
@@ -1566,9 +1564,11 @@ class ElementKeyNode(Node):
         value = const_value(self.attr.resolve(context))
         if value is None:
             return ""
-        # The key is identity text, never markup: str() first, so a Markup
-        # key is escaped too, the same way the Vue render writes it.
-        return f' data-citry-key=":{escape(str(value))}"'
+        # The key is identity text, never markup, so it is escaped even when
+        # the value is trusted HTML. `str()` alone drops `__html__` from
+        # `Markup` but not from a Django `SafeString`, which `escape` would
+        # pass through unchanged, letting a `"` end the attribute.
+        return f' data-citry-key=":{escape(exact_str(str(value)))}"'
 
     def __repr__(self) -> str:
         return f"ElementKeyNode(expr={self.attr.expr!r}, used_vars={self.used_vars})"
@@ -1654,6 +1654,8 @@ class _ResolvedComponentInputs:
     # on a component tag stays an ordinary client binding.
     client_bindings: tuple[ComponentTagClientBinding | RuntimeComponentEventBinding, ...]
     element_bindings: tuple[ComponentTagClientBinding, ...] = ()
+    # A `ref` written as plain text on a `<c-element>` tag (see `_ElementMorphMetadata.authored_ref`).
+    element_ref: str | None = None
 
 
 # ComponentNode._finish_render's default for "the key is not evaluated yet",
@@ -1873,7 +1875,9 @@ class ComponentNode(Node):
             evaluated_key = None
             if self.key is not None:
                 key_value = const_value(self.key.resolve(context))
-                evaluated_key = None if key_value is None else str(key_value)
+                # A key is identity text. `str()` keeps a Django `SafeString`
+                # as its subclass, which the Vue path refuses as a key.
+                evaluated_key = None if key_value is None else exact_str(str(key_value))
         evaluated_key = cast("str | None", evaluated_key)
         element_key_target = self._metadata_locus == "element" or self.name == "element"
         element_morph_metadata = None
@@ -1885,6 +1889,7 @@ class ComponentNode(Node):
             or self._element_poll_bindings
             or self._element_control_bindings
             or self._element_runtime_events_candidate
+            or resolved.element_ref is not None
         ):
             element_morph_metadata = _ElementMorphMetadata(
                 key=evaluated_key,
@@ -1895,6 +1900,7 @@ class ComponentNode(Node):
                 control_bindings=self._element_control_bindings,
                 owner_name=type(context.component).__name__,
                 runtime_events_candidate=self._element_runtime_events_candidate,
+                authored_ref=resolved.element_ref,
             )
         element_type = CitryElement
         if child_cls._citry_dynamic_selector:
@@ -1973,7 +1979,8 @@ class ComponentNode(Node):
         # render collects the slots here, which gives {} for the empty body
         # every admitted call has, so that step has nothing to do.
         key_value = const_value(cast("ExprHtmlAttr", self.key).resolve(context))
-        evaluated_key = None if key_value is None else str(key_value)
+        # The same exact-str key text as `render` computes.
+        evaluated_key = None if key_value is None else exact_str(str(key_value))
         # render reads the selector flag after the key, to pick the element
         # type; a class that became a selector also leaves the run.
         if child_cls._citry_dynamic_selector:
@@ -2042,6 +2049,7 @@ class ComponentNode(Node):
         element_attr_contributions: list[Mapping[str, Any]] = []
         pending_client_bindings: dict[str, _PendingComponentTagClientBinding] = {}
         pending_element_bindings: dict[str, _PendingComponentTagClientBinding] = {}
+        element_ref: str | None = None
         tag_name = f"c-{self.name}"
         component_boundary = self.name != "element"
         component = context.component
@@ -2096,6 +2104,18 @@ class ComponentNode(Node):
             if client_binding_kind is None:
                 return False
             if not component_boundary:
+                if client_binding_kind is ComponentTagClientBindingKind.REF_STATIC:
+                    # Vue stores the element in the component's value that `ref`
+                    # names, so only a plain text `ref` written on the tag may
+                    # choose it; `c-ref` and a spread would let data choose.
+                    if source is not ComponentTagClientBindingSource.DIRECT or type(attr) is not StaticHtmlAttr:
+                        raise RuntimeError(
+                            f"{resolved_key!r} on <c-element> came from Python data; write "
+                            f'{resolved_key}="name" directly in the template.'
+                        )
+                    nonlocal element_ref
+                    element_ref = raw_value if isinstance(raw_value, str) else None
+                    return False
                 if client_binding_kind not in {
                     ComponentTagClientBindingKind.EVENT,
                     ComponentTagClientBindingKind.PROP,
@@ -2331,6 +2351,7 @@ class ComponentNode(Node):
             kwargs=kwargs,
             client_bindings=client_bindings,
             element_bindings=element_bindings,
+            element_ref=element_ref,
         )
 
     def _collect_slots(self, context: CitryContext) -> dict[str, Slot]:

@@ -8,7 +8,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "citry"
-version = "1.0.0"
+version = "1.3.0"
 requires-python = ">=3.11, <4.0"
 description = "Fully typed frontend framework for Python with server events and compiled Vue interactivity"
 # Symlink to the repo-root README; setuptools refuses a readme outside the
@@ -22,17 +22,47 @@ keywords = [
     "web development",
     "templating",
     "template engine",
+    "django",
+    "fastapi",
+    "flask",
+    "vue",
+    "python frontend",
+    "server events",
+    "typed",
 ]
-authors = [{ name = "Juro Oravec", email = "juraj.oravec.josefson@gmail.com" }]
+authors = [{ name = "Juro Oravec", email = "juro@citry.dev" }]
+# The license is only the SPDX expression in `license` below (PEP 639). A
+# `License ::` classifier beside it makes setuptools fail the build.
+# The `Framework :: Django :: X.Y` lines name the Django versions CI tests:
+# the oldest supported one (the `framework-floors` job in py--tests.yml) and
+# the locked newest major. Django Packages reads them to score Django support.
 classifiers = [
     "Development Status :: 5 - Production/Stable",
+    "Environment :: Web Environment",
+    "Framework :: AsyncIO",
+    "Framework :: Django",
+    "Framework :: Django :: 5.2",
+    "Framework :: Django :: 6.0",
+    "Framework :: FastAPI",
+    "Framework :: Flask",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
     "Programming Language :: Python",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
     "Programming Language :: Python :: 3.15",
+    "Topic :: Internet :: WWW/HTTP",
+    "Topic :: Internet :: WWW/HTTP :: Dynamic Content",
+    "Topic :: Software Development :: Libraries",
+    "Topic :: Software Development :: Libraries :: Application Frameworks",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Topic :: Software Development :: User Interfaces",
+    "Topic :: Text Processing :: Markup :: HTML",
+    "Typing :: Typed",
 ]
 license = "MIT"
 license-files = ["LICENSE"]
@@ -40,7 +70,7 @@ dependencies = [
     # Pinned to one exact version, not a range. The runtime node classes in
     # `citry.nodes` read the source citry-core's compiler emits, so the two
     # move together: raise this in the same change that releases citry-core.
-    "citry-core==2.1.0",
+    "citry-core==2.1.2",
     # Deliberately wide. Citry uses only `ObjectProxy` and `__wrapped__`, and
     # wrapt keeps `ObjectProxy` working across its 2.0 rewrite, so both major
     # lines serve. Raising the floor would force wrapt 2 on every installation
@@ -117,7 +147,7 @@ e2e = [
 # install there; on 3.11 the suite skips them (the bare pin would otherwise
 # make the whole workspace unresolvable on that version).
 benchmark = [
-    "django==6.0.6; python_version >= '3.12'",
+    "django==6.0.10; python_version >= '3.12'",
     "django-components==0.152.0; python_version >= '3.12'",
     "jinja2==3.1.6",
 ]

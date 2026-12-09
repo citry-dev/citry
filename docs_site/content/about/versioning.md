@@ -189,18 +189,14 @@ Server events exchange data in the `citry-events/1` protocol.
 
 ## State token lifetime { #state-token-lifetime }
 
-Unless you keep State on the server (`State._storage = "server"`), Citry
-sends each component's State to the page as a signed State token.
-
-- Signed tokens and State kept on the server both expire 24 hours after
-  Citry issues them, unless you set `State._max_age`.
-- An expired token fails the call with `stale_state`. Show visitors a
-  message for it, as
-  [Handle out-of-date pages](/reference/browser-apis/#out-of-date-pages)
-  shows.
-- For a longer lifetime, set `State._max_age` to a longer `timedelta`.
-  [Treat State as input](/security/#treat-state-as-client-input) explains
-  why tokens expire.
+A State token, the string that carries a component's State between
+calls, expires 24 hours after Citry issues it, with either storage,
+unless you set `State._max_age`. A call made once a token is past half
+its lifetime usually gets a new token, so a page that keeps making calls
+keeps working. An expired token fails the call with `stale_state`.
+[`_max_age`](/events/state/#max-age) covers the lifetime, the calls that
+do not renew a token, how to change the lifetime, and how to tell
+visitors when a token expires.
 
 ## What the promise covers { #what-is-covered }
 
@@ -268,7 +264,9 @@ upgrade.
   browser code calls carry, such as event definition scripts and
   translated messages. Their paths and methods are covered.
 - **Other `_` names:** any module, function, attribute or option that
-  starts with `_`, except the options above.
+  starts with `_`, except the options above and the experimental
+  `_render_inputs` option, which follows the
+  [experimental](#experimental) rules.
 - **Deeper modules:** import from `citry`, `citry.reload`,
   `citry.ext.<name>` or `citry.contrib.<name>`, not from modules such as
   `citry.ext.events.handlers` or `citry.nodes`.
@@ -306,6 +304,11 @@ The release notes say when this list changes. Experimental now:
     - classes starting with `Foreign` or `OnTemplateForeign`;
     - `CompiledBody`, `render_compiled_body()`,
       `collect_compiled_body_fills()`
+    - the errors Citry raises when it cannot put such an engine's
+      output inside an interactive component: `StaticHtmlError` and
+      its subclasses `IncompleteStaticHtmlError`,
+      `VueInsideStaticHtmlError`, `ScriptInStaticHtmlError`,
+      `VueSyntaxInStaticHtmlError` and `StaticHtmlPlacementError`
 - component previews (`citry.ext.preview`)
 - the `"payload"` render cache mode, with
   `Extension.export_render_cache()` and `Extension.stage_render_cache()`
@@ -315,4 +318,21 @@ The release notes say when this list changes. Experimental now:
 - `EventsDispatcher` and `TransportContext` (running event calls from
   server code instead of Citry's HTTP routes)
 - the `event_result_resolvers` and `event_payload_codecs` settings
+- the `_render_inputs` option, in `class Events` or
+  `extensions_defaults["events"]`, and its `RenderInputs` type
+  (request values for `Render` actions)
+- the `_csrf_cookie` and `_csrf_header` options in
+  `extensions_defaults["events"]` (the CSRF names the browser runtime
+  reads from each page)
+- sending the page's CSP nonce with a request that page code makes:
+  `Citry.pageNonce()` in the browser, the `X-Citry-Page-Nonce` request
+  header, `page_nonce_from_headers()` and `PAGE_NONCE_HEADER`, and the
+  nonce an Events `Render` takes from that header
 - `RenderFrame` and `CitryRender.frame`
+- returning asset tags apart from the HTML: the `"separate"` value of
+  `DepsPosition`, `SerializedAssets`, the `runtime_assets`,
+  `app_assets` and `component_assets` fields of `SerializedRender`,
+  `CitryRender.needs_browser_runtime()`, `combine_assets()`,
+  `SerializedAssetEntry` with the `css_entries` and `js_entries`
+  fields of `SerializedAssets`, and `OutsideSlotContentError`
+- `CitryRender.needs_csrf_token()` and `CitryRender.has_server_events()`

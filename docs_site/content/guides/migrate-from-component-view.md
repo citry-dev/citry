@@ -20,7 +20,7 @@ or build an `HttpResponse`. It receives the form fields as a typed object,
 and what it returns decides what the page does next.
 
 The Citry examples assume the `citry_app` instance configured in
-[Server events](/events/#configure-a-signing-secret-before-using-state)
+[Server events](/events/#set-a-signing-secret)
 and these imports:
 
 ```python
@@ -118,9 +118,16 @@ Only the URL carries over unchanged. Update each method body by hand:
 !!! warning "Add the CSRF token to every plain form"
 
     The forms on this page leave out the CSRF token to stay short. Django's
-    CSRF middleware still applies to Citry's routes, so a real form needs
+    CSRF middleware checks Citry's routes too, so a real form needs
     `{% csrf_token %}` or the equivalent `csrfmiddlewaretoken` field. See
     [Protect against CSRF](/security/#protect-event-posts-from-csrf).
+
+!!! warning "Keep `get`, `head`, and `options` read-only"
+
+    Django's CSRF token check skips `GET`, `HEAD`, and `OPTIONS`
+    requests, so the `get`, `head`, and `options` methods of a
+    `ViewEvents` class must only read data. See
+    [Keep `GET`, `HEAD` read-only](/security/#get-handlers-skip-csrf).
 
 ## Name each operation
 

@@ -17,6 +17,7 @@ from citry_ui.components._attrs import (
     merge_root_attrs,
     pop_html_attr,
     reject_citry_ui_reserved_attr,
+    reject_data_item_vue_name,
     reject_vue_directive_attrs,
 )
 from citry_ui.components._context import FIELD_CONTEXT_KEY, FIELD_CONTROL_MARKER, FORM_CONTEXT_KEY
@@ -177,6 +178,9 @@ def _validate_attrs(
     reject_vue_directive_attrs(attrs, component_name.removesuffix(" attrs"))
     for key, attr_value in attrs.items():
         reject_citry_ui_reserved_attr(key, attr_value, where=component_name)
+        # Vue renders the select and its options in the browser and reads
+        # `is` and `key` itself, so no map may take either name from data.
+        reject_data_item_vue_name(key, where=component_name)
 
 
 def _morph_key(value: str) -> str:

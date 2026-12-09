@@ -24,6 +24,15 @@ from markupsafe import Markup
 from citry._caller_warnings import CitryDeprecationWarning
 from citry._linting import TemplateLintInfo, TemplateVariableInfo
 from citry._nested_declarations import NestedSchemaReplacedWarning
+from citry._page_nonce import PAGE_NONCE_HEADER, page_nonce_from_headers
+from citry._vue.capture import (
+    IncompleteStaticHtmlError,
+    ScriptInStaticHtmlError,
+    StaticHtmlError,
+    StaticHtmlPlacementError,
+    VueInsideStaticHtmlError,
+    VueSyntaxInStaticHtmlError,
+)
 from citry.analysis import (
     ComponentSourceLint,
     LspPosition,
@@ -73,12 +82,16 @@ from citry.citry_render import (
     DepsPosition,
     DepsStrategy,
     OnRenderGenerator,
+    OutsideSlotContentError,
     Placeholder,
     RenderFrame,
     RenderReplacement,
+    SerializedAssetEntry,
+    SerializedAssets,
     SerializedRender,
     SerializedScriptSecurity,
     SerializedSecurity,
+    combine_assets,
 )
 from citry.citry_template import CitryTemplate
 from citry.command import CommandArg, CommandArgGroup, CommandSubcommand
@@ -229,6 +242,7 @@ from citry.util.routing import RouteHeaders, RouteRequest, RouteResponse, URLRou
 from citry_core.safe_eval import SecurityError, safe_eval, unsafe
 
 __all__ = [
+    "PAGE_NONCE_HEADER",
     "AlreadyRegistered",
     "AssetInfo",
     "CacheConfig",
@@ -306,6 +320,7 @@ __all__ = [
     "I18nService",
     "IfNode",
     "InMemoryCache",
+    "IncompleteStaticHtmlError",
     "LibraryComponent",
     "LibraryComponentContextError",
     "LibraryComponentInvocation",
@@ -350,6 +365,7 @@ __all__ = [
     "OnTemplateForeignSpansContext",
     "OnTemplateLoadedContext",
     "OnTemplateResetContext",
+    "OutsideSlotContentError",
     "PercentFormat",
     "PercentInput",
     "PercentParseResult",
@@ -375,11 +391,14 @@ __all__ = [
     "RouteRequest",
     "RouteResponse",
     "SchemaInfo",
+    "ScriptInStaticHtmlError",
     "Secret",
     "SecurityCspMode",
     "SecurityError",
     "SecurityJavascriptMode",
     "SecurityScriptIntegrityMode",
+    "SerializedAssetEntry",
+    "SerializedAssets",
     "SerializedRender",
     "SerializedScriptSecurity",
     "SerializedSecurity",
@@ -391,6 +410,8 @@ __all__ = [
     "SlotNode",
     "SlotResult",
     "StaticHtmlAttr",
+    "StaticHtmlError",
+    "StaticHtmlPlacementError",
     "TemplateAnalysis",
     "TemplateHtmlAttr",
     "TemplateLintConsumer",
@@ -407,8 +428,11 @@ __all__ = [
     "UnitFormat",
     "UnresolvedComponentReference",
     "VueCodeError",
+    "VueInsideStaticHtmlError",
+    "VueSyntaxInStaticHtmlError",
     "citry",
     "collect_compiled_body_fills",
+    "combine_assets",
     "const_value",
     "discover_python_component_assets",
     "discover_python_templates",
@@ -421,6 +445,7 @@ __all__ = [
     "merge_attrs",
     "normalize_class",
     "normalize_style",
+    "page_nonce_from_headers",
     "parse_string_style",
     "prepare_python_component_assets",
     "render_compiled_body",

@@ -141,10 +141,12 @@ def on_component_rendered(self, ctx):
     return None
 ```
 
-Never pass request data to the `Markup()` constructor. Return it as a plain
-`str`, which Citry escapes, or build the HTML with
-[`Markup.format()`](/syntax/expressions/#insert-html-you-trust). `on_serialize()` is different: it returns the whole
-page's HTML, and Citry uses that as it is.
+Never pass request data (anything a visitor sends, such as a query
+parameter, form field, or header) to the `Markup()` constructor. Return it
+as a plain `str`, which Citry escapes, or build the HTML with
+[`Markup.format()`](/syntax/expressions/#insert-html-you-trust).
+`on_serialize()` is different: it returns the whole page's HTML, and Citry
+uses that as it is.
 
 ### Keep hook output safe
 
@@ -160,11 +162,12 @@ Citry compiles or inserts what these hooks return without checking it:
 - `on_serialize`, which returns the page's HTML.
 
 Build their return values from your extension's own text, never from
-request data (a query parameter, form field, or header).
+request data.
 
 An `on_attrs_resolved` hook may change attribute values, but it may not
 add an inline event handler such as `onclick`, or `innerHTML`,
-`outerHTML`, or `srcdoc`; Citry raises `ValueError` if it does.
+`outerHTML`, `srcdoc`, `ref`, `ref_for`, or `ref_key`; Citry raises
+`ValueError` if it does.
 
 A hook may change the value of a handler the template already has, so
 never put request data into that handler's value. Citry escapes the
@@ -344,6 +347,15 @@ class StaticWrapper(Extension):
     render_cache_version = 1
 ```
 
+With `"stateless"`, Citry stores what your render hooks added together
+with the cached entry, and adds it again each time it reuses that
+entry, without running the hooks. The cache key holds the component's
+inputs and `Cache.vary()`, not the other values your render hooks read,
+so the hooks must add the same output for every request that shares
+the key. Citry cannot detect a mismatch: output that depends on the
+user, such as a greeting, reaches every visitor who gets that entry.
+Use `"deny"` for such an extension.
+
 Use `"payload"` when reusing the output must also restore data your
 extension keeps. Return that data as plain JSON values from
 `export_render_cache()`. In `stage_render_cache()`, check the data and
@@ -405,7 +417,8 @@ that type as given. For example, it refuses to run a script served as
 
 A route accepts `GET` by default. Pass `methods=("POST",)` or another tuple
 to change it. Citry answers any other method with `405 Method Not Allowed`
-before the handler runs. A route that lists `GET` also accepts `HEAD`.
+before the handler runs, with an `Allow` header that names the methods
+the route accepts. A route that lists `GET` also accepts `HEAD`.
 
 The request path must match the route's path exactly. With Citry mounted
 at `/citry`, the `status` route of the `Health` example answers
@@ -649,6 +662,60 @@ Return the same result for the same input as well. When several threads
 run a hook at once, Citry keeps the result of the run that finishes first,
 so a hook that returns different text on different runs makes the page
 depend on which thread finished first.
+
+## Put foreign output inside interactive components { #foreign-output-in-vue }
+
+A template with foreign spans writes finished HTML: the other engine
+renders its tags, and Citry adds the result to the page unchanged. Such HTML can sit
+inside an interactive component, a component that runs in the browser
+with Vue. A fill with Django tags, passed to a modal, is one example:
+
+```citry-html
+<c-modal title="Help">{% translate "Close" %}</c-modal>
+```
+
+Citry sends this HTML to the browser as data, and Vue inserts it as a
+block of static HTML that it never compiles. Text such as `{{ x }}` or
+an attribute such as `@click` in the HTML stays plain text or a plain
+attribute. This works when the page first renders and when an event
+handler renders the component again. Components inside the HTML that do
+not need the browser become part of the block and keep their styles. A
+`<c-mark>` stays a part of the Vue app, so an event handler can still
+render into it.
+
+Citry trusts this HTML as it trusts a `Markup` value, so the other
+engine must escape the request values it writes, as Django does. The
+`security_csp` and `security_javascript` checks read the block as they
+read a `Markup` value.
+
+Citry raises an error that says what to change when the HTML:
+
+- is not a complete fragment: each tag it opens must close inside it
+  (`IncompleteStaticHtmlError`);
+- uses Vue syntax, such as `@click` or `:title`, in the template
+  with foreign spans itself (`VueSyntaxInStaticHtmlError`). Vue would
+  not compile it, so compute the foreign values in `template_data()`
+  instead. Citry checks a component's template and the template you
+  pass to `Citry.render_template()`. This also refuses the short form
+  of another library's attributes, such as Alpine.js's `@click`; write
+  the long form, `x-on:click`, instead;
+- has an interactive component inside one of its elements, even when a
+  block tag of the other engine, such as `{% if %}`, wraps the
+  component. Between two pieces of the HTML, the component itself is
+  fine, but Vue cannot place it inside an element that it does not
+  compile. Write those elements in the Citry template, using `<c-if>`
+  and `<c-for>` for conditions and loops (`VueInsideStaticHtmlError`);
+- holds a `<script>`, which would run only when a page that Vue
+  hydrates first loads, never after Vue inserts the block again, or a
+  `<noscript>` (`ScriptInStaticHtmlError`);
+- sits inside `<svg>`, `<math>`, or an element that holds only text,
+  such as `<textarea>` (`StaticHtmlPlacementError`).
+
+To handle these errors in code, catch them by type rather than by
+their message, which may change. They all subclass
+[`StaticHtmlError`][citry.StaticHtmlError], and each one also subclasses
+the `ValueError` or `TypeError` that Citry raised before they had
+names. These classes are experimental.
 
 ## Walk deep node lists
 

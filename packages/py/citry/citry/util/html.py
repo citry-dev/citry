@@ -76,6 +76,9 @@ except ImportError:  # pragma: no cover - depends on the installed wheel
 # written this way cannot switch the page's encoding.
 _ESC = "\x1b"
 _ESC_REFERENCE = "&#27;"
+# The browser turns a raw carriage return in the page into a line feed, so an
+# attribute value writes it as this reference to keep it.
+_CR_REFERENCE = "&#13;"
 
 
 def escape(value: Any) -> Markup:
@@ -117,6 +120,27 @@ def escape_to_str(value: Any) -> str:
     # ``replace`` returns the same string when there is no ESC, which is
     # nearly always, and keeps this one call on the render hot path.
     return _escape_to_str_impl(text).replace(_ESC, _ESC_REFERENCE)
+
+
+def exact_str(name: str) -> str:
+    """
+    Return the text of ``name`` as an exact ``str``.
+
+    A ``str`` subclass can override methods such as ``startswith``,
+    ``__eq__`` or ``__str__`` (a StrEnum member, say), or carry ``__html__``
+    (Django's ``SafeString``, whose ``str()`` returns itself). Text from
+    Python data goes through this first, so that every check after it reads
+    the real text and :func:`escape` and :func:`escape_to_str` escape it
+    instead of passing it through as trusted HTML.
+
+    Raises:
+        TypeError: When ``name`` is not a ``str``.
+
+    """
+    if type(name) is str:
+        return name
+    # A full slice copies the stored characters without calling any override.
+    return str.__getitem__(name, slice(None))
 
 
 # One character reference, the same pattern Python's html.unescape uses.
@@ -538,9 +562,14 @@ def decode_attribute_entities(html: str) -> str:
     URL. A numeric reference decodes as the browser decodes it, the same as
     in ``decode_character_references``, so ``a&#1;b`` keeps its U+0001
     between the two letters.
+
+    The result is always an exact ``str``, never a subclass. The attribute
+    writers escape it next, and a subclass that keeps ``__html__`` (Django's
+    ``SafeString``, whose ``str()`` returns itself) would pass through that
+    escape unchanged, so its ``"`` could end the attribute.
     """
     if "&" not in html:
-        return html
+        return exact_str(html)
     return _CHARREF.sub(_decode_attribute_charref, html)
 
 
@@ -555,13 +584,18 @@ def escape_attribute_value(value: Any) -> str:
     from it, then escaped, so ``Markup("Tom &amp; Jerry")`` still reads as
     ``Tom & Jerry``. Interactive pages send Vue the same decoded value, so
     both kinds of page show the same attribute.
+
+    A carriage return is written as ``&#13;``. The browser reads a raw one in
+    the page as a line feed, while Vue sets the value from JavaScript with
+    the carriage return intact, so writing it raw would make the page's
+    attribute differ from the value.
     """
     # An exact str is the common case and has no __html__ to look up.
     if type(value) is not str:
         html = getattr(value, "__html__", None)
         if html is not None:
-            return escape_to_str(decode_attribute_entities(str(html())))
-    return escape_to_str(value)
+            return escape_to_str(decode_attribute_entities(str(html()))).replace("\r", _CR_REFERENCE)
+    return escape_to_str(value).replace("\r", _CR_REFERENCE)
 
 
 # Formatting caches must recognize the defining implementation, including
@@ -610,6 +644,7 @@ __all__ = [
     "escape",
     "escape_attribute_value",
     "escape_to_str",
+    "exact_str",
     "script_json",
 ]
 
@@ -644,3 +679,14 @@ _REFUSED_DYNAMIC_ELEMENT_TAGS: frozenset[str] = frozenset(
         "xmp",
     }
 )
+
+# Tags whose contents the browser reads as SVG or MathML rather than as HTML.
+# There, `<style>`, `<title>`, `<textarea>`, `<noscript>` and the other
+# elements whose contents HTML keeps as text become ordinary elements, so
+# their contents are read as markup. HTML that stays inert inside a `<div>`
+# can then run, which is why Citry refuses trusted HTML under one of these
+# tags when data chose it, and the Vue writer refuses it under any of them.
+# `svg` and `math` do so anywhere. Inside a MathML text element such as
+# `<mi>` or `<mtext>`, where the browser otherwise reads HTML, `mglyph` and
+# `malignmark` make it read their contents as MathML again.
+FOREIGN_CONTENT_TAGS: frozenset[str] = frozenset({"malignmark", "math", "mglyph", "svg"})

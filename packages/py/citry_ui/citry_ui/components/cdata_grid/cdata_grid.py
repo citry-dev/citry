@@ -11,9 +11,11 @@ from citry import LibraryComponent, SlotInput, merge_attrs
 from citry_ui.components._attrs import (
     CClassValue,
     CStyleValue,
+    attr_name_text,
     is_vue_directive_attribute,
     merge_root_attrs,
     reject_citry_ui_reserved_attr,
+    reject_data_item_vue_name,
 )
 from citry_ui.components._i18n import uses_catalog_default
 from citry_ui.components._validation import (
@@ -276,6 +278,8 @@ def _attrs(
     owned: frozenset[str],
     class_: CClassValue | None = None,
     style: CStyleValue | None = None,
+    *,
+    data_item: bool = False,
 ) -> dict[str, object]:
     if value is not None and not isinstance(value, Mapping):
         raise TypeError(f"{owner} must be a mapping or None, got {value!r}.")
@@ -285,6 +289,11 @@ def _attrs(
         if not isinstance(key, str):
             raise TypeError(f"{owner} requires string keys, got {key!r}.")
         reject_citry_ui_reserved_attr(key, attr_value, where=owner)
+        # Rows, cells and columns are rendered by Vue in the browser, where a
+        # data-chosen `is` would name a custom element and `key` would clash
+        # with the row key this component sets.
+        if data_item:
+            reject_data_item_vue_name(key, where=owner)
         # A Vue directive could rebind an owned grid attribute, add listeners,
         # or change the table structure, so none may arrive through Python data.
         if is_vue_directive_attribute(key):
@@ -316,7 +325,7 @@ def _editor_attrs(column: CDataGridColumn) -> dict[str, str | int | float | bool
     allowed = _EDITOR_ATTRS[column.editor]
     for key, raw in dict(value or {}).items():
         reject_citry_ui_reserved_attr(key, raw, where=f"CDataGrid column {column.key!r} editor_attrs")
-        if not isinstance(key, str) or key.casefold() not in allowed:
+        if not isinstance(key, str) or attr_name_text(key).casefold() not in allowed:
             raise ValueError(
                 f"CDataGrid column {column.key!r} editor_attrs cannot contain {key!r} for editor={column.editor!r}."
             )
@@ -326,7 +335,7 @@ def _editor_attrs(column: CDataGridColumn) -> dict[str, str | int | float | bool
             )
         if isinstance(raw, float) and not math.isfinite(raw):
             raise ValueError(f"CDataGrid column {column.key!r} editor_attrs[{key!r}] must be finite.")
-        copied[key.casefold()] = raw
+        copied[attr_name_text(key).casefold()] = raw
     return copied
 
 
@@ -475,8 +484,12 @@ class CDataGrid(LibraryComponent):
                 _ResolvedColumn(
                     column=raw,
                     index=index,
-                    header_attrs=_attrs(f"CDataGrid column {raw.key!r} header_attrs", raw.header_attrs, _CELL_OWNED),
-                    cell_attrs=_attrs(f"CDataGrid column {raw.key!r} cell_attrs", raw.cell_attrs, _CELL_OWNED),
+                    header_attrs=_attrs(
+                        f"CDataGrid column {raw.key!r} header_attrs", raw.header_attrs, _CELL_OWNED, data_item=True
+                    ),
+                    cell_attrs=_attrs(
+                        f"CDataGrid column {raw.key!r} cell_attrs", raw.cell_attrs, _CELL_OWNED, data_item=True
+                    ),
                     sort_direction=direction,
                     sort_priority=priority,
                     editor_options=_editor_options(raw),
@@ -531,7 +544,7 @@ class CDataGrid(LibraryComponent):
                 raise ValueError(
                     f"CDataGrid row {raw.key!r} cells do not match columns; missing={missing!r}, extra={extra!r}."
                 )
-            row_attrs = _attrs(f"CDataGrid row {raw.key!r} attrs", raw.attrs, _ROW_OWNED)
+            row_attrs = _attrs(f"CDataGrid row {raw.key!r} attrs", raw.attrs, _ROW_OWNED, data_item=True)
             cells: list[_ResolvedCell] = []
             for column in columns:
                 raw_cell = raw.cells[column.column.key]
@@ -542,7 +555,10 @@ class CDataGrid(LibraryComponent):
                     )
                 editable = column.column.editable if cell.editable is None else cell.editable
                 cell_attrs = _attrs(
-                    f"CDataGrid row {raw.key!r}, column {column.column.key!r} attrs", cell.attrs, _CELL_OWNED
+                    f"CDataGrid row {raw.key!r}, column {column.column.key!r} attrs",
+                    cell.attrs,
+                    _CELL_OWNED,
+                    data_item=True,
                 )
                 cells.append(
                     _ResolvedCell(

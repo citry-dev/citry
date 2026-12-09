@@ -44,8 +44,9 @@ from typing import Any, Literal, TypeAlias, cast
 import wrapt
 
 from citry._i18n_directives import looks_like_i18n_binding
+from citry._input_types import _is_django_lazy_text
 from citry.util import html as _html
-from citry.util.html import Markup, decode_attribute_entities, escape_attribute_value, escape_to_str
+from citry.util.html import Markup, decode_attribute_entities, escape_attribute_value, escape_to_str, exact_str
 
 ClassValue: TypeAlias = "str | Mapping[str, bool] | Sequence[ClassValue]"
 """A ``class`` attribute value: string, ``{class_name: bool}`` dict, or a list of those."""
@@ -242,15 +243,22 @@ def reject_vue_code_attr_name(
 # `<iframe>` loads its value as a page.
 _MARKUP_PROPERTY_ATTR_NAMES = frozenset({"innerhtml", "outerhtml", "srcdoc"})
 
+# Props that Vue reads itself rather than setting them on the element. Given
+# `ref`, `ref_for` or `ref_key`, Vue stores the element in the component's
+# `setup()` value of that name, so data could replace a value that the
+# component shows with `v-html` or uses to decide whether to. Vue compares
+# them in exact case; refusing every case costs nothing.
+_VUE_REF_ATTR_NAMES = frozenset({"ref", "ref_for", "ref_key"})
+
 
 def is_script_capable_attr_name(name: object) -> bool:
-    """Return whether a browser reads this attribute's value as code or markup."""
+    """Return whether a browser reads this attribute's value as code or markup, or Vue stores the element by it."""
     if not isinstance(name, str):
         return False
     # Read the stored text directly, so a str subclass that overrides these
     # methods gets the same answer.
     folded = str.lower(name)
-    return folded.startswith("on") or folded in _MARKUP_PROPERTY_ATTR_NAMES
+    return folded.startswith("on") or folded in _MARKUP_PROPERTY_ATTR_NAMES or folded in _VUE_REF_ATTR_NAMES
 
 
 SCRIPT_CAPABLE_ATTR_FIX = (
@@ -261,7 +269,7 @@ SCRIPT_CAPABLE_ATTR_FIX = (
 
 C_ELEMENT_HANDLER_FIX = (
     "<c-element> cannot tell a name written in the template from one passed in as data, so it refuses both. "
-    "Use a Vue @click in a component with js, or write a plain tag in a c-if branch."
+    "Use @click (Citry then adds Vue to the page), or write a plain tag in a c-if branch."
 )
 """The fix for a `<c-element>` with `c-is` or `c-bind`, which refuses a template-written handler too."""
 
@@ -282,7 +290,10 @@ def reject_script_capable_attr_name(
     Raise `ValueError` when render-time data sets an attribute the browser reads as code.
 
     That is an inline event handler such as `onclick`, or `innerHTML`,
-    `outerHTML`, or `srcdoc`. Such a name from data, such as a `c-bind`
+    `outerHTML`, or `srcdoc`, and also `ref`, `ref_for`, or `ref_key`, which
+    Vue reads to store the element in one of the component's own values.
+    Citry compares all of these names in any letter case. Such a name from
+    data, such as a `c-bind`
     mapping key or one an `on_attrs_resolved` hook adds, is refused. On a
     plain element, a name the author wrote in the template, including a
     `c-on*` or `c-srcdoc` attribute, never reaches this check. A
@@ -299,15 +310,16 @@ def reject_script_capable_attr_name(
     if is_script_capable_attr_name(name):
         msg = (
             f"{where} sets {name!r} on <{tag_name}>. An attribute name from data may not start with 'on' or be "
-            f"innerHTML, outerHTML, or srcdoc, because the browser reads that value as code or markup. {fix}"
+            "innerHTML, outerHTML, srcdoc, ref, ref_for, or ref_key, because the browser reads that value as code "
+            f"or markup, or Vue reads it to replace one of the component's own values. {fix}"
         )
         raise ValueError(msg)
 
 
 # Attribute names that Citry writes into the page and reads again later.
 # After rendering, the server replaces each empty `<template c-render-id>`
-# with a child component's HTML; `data-cid` and `data-cid-*` mark component
-# roots and Events instances; `data-ccss-*` scopes CSS variables; the
+# with a child component's HTML; `data-cid-*` marks component roots, and
+# `data-cid` stays reserved beside it; `data-ccss-*` scopes CSS variables; the
 # `data-cev-*` and `data-citry-*` names below are read by the Events, i18n,
 # Vue, and stylesheet code in the browser and by the render cache. Citry UI
 # writes names of its own under `data-citry-` through `c-bind`, so only the
@@ -492,25 +504,6 @@ def _is_valid_exact_html_attr_name(name: str) -> bool:
     return bool(name) and _INVALID_HTML_ATTR_NAME_CHAR.search(name) is None and "{#" not in name
 
 
-def exact_str(name: str) -> str:
-    """
-    Return the text of ``name`` as an exact ``str``.
-
-    A ``str`` subclass (a StrEnum member, say) can override methods such as
-    ``startswith``, ``__eq__`` or ``__str__``. A name from Python data goes
-    through this first, so that every check after it reads the real text
-    and none can be fooled by an override.
-
-    Raises:
-        TypeError: When ``name`` is not a ``str``.
-
-    """
-    if type(name) is str:
-        return name
-    # A full slice copies the stored characters without calling any override.
-    return str.__getitem__(name, slice(None))
-
-
 def validate_html_attr_name(name: Any, *, where: str = "HTML attributes") -> str:
     """
     Validate a runtime-produced HTML attribute name.
@@ -585,6 +578,23 @@ def _attribute_text(value: Any) -> Any:
     return value
 
 
+def _class_piece(value: Any) -> Any:
+    """
+    Turn one piece of a class value into the text it stands for, when it is text.
+
+    A dict key or list item may be ``Markup`` (decoded once, so the writer
+    escapes it once), a ``Const`` marker, or a Django lazy translation, which
+    is not a ``str`` until it is resolved. Any other value is returned as it
+    is, so the caller's type checks still see it.
+    """
+    value = _attribute_text(_underlying(value))
+    if type(value) is not str and _is_django_lazy_text(value):
+        # The translation may resolve to a Django ``SafeString``, which has
+        # ``__html__`` like ``Markup``, so decode it the same way.
+        value = _attribute_text(str(value))
+    return value
+
+
 def normalize_class(value: ClassValue) -> str:
     """
     Turn a structured ``class`` value into a plain class string.
@@ -601,6 +611,9 @@ def normalize_class(value: ClassValue) -> str:
         normalize_class(["btn btn-lg", {"active": True, "hidden": False}])
         # -> "btn btn-lg active"
     """
+    # A lazy translation is not a str, so resolve it before the str check below.
+    if _is_django_lazy_text(value):
+        value = _class_piece(value)
     if isinstance(value, str):
         return value.strip()
 
@@ -609,7 +622,8 @@ def normalize_class(value: ClassValue) -> str:
         flattened = {}
         _collect_class(value, flattened)
     elif isinstance(value, Mapping):
-        flattened = dict(value)
+        flattened = {}
+        _merge_class_mapping(value, flattened)
     else:
         msg = f"Invalid class value: {value!r}"
         raise TypeError(msg)
@@ -625,10 +639,11 @@ def _class_tokens(value: str) -> tuple[str, ...]:
 
 def _collect_class(value: ClassValue, res: dict[str, bool]) -> None:
     """Apply nested class contributions to one ordered accumulator."""
-    # Defuse a transparent proxy (e.g. a Const-marked class string) so the
-    # whitespace split below sees a real str. Recursion re-enters here for
-    # each list element, so a marker nested inside a list is unwrapped too.
-    value = _attribute_text(_underlying(value))
+    # Turn a Const proxy, a Markup piece or a lazy translation into plain
+    # text, so the whitespace split below sees a real str and the writer
+    # escapes it once. Recursion re-enters here for each list element, so a
+    # piece nested in a list is handled too.
+    value = _class_piece(value)
     if isinstance(value, str):
         parts = _class_tokens(value) if type(value) is str and len(value) <= 2048 else _whitespace_re.split(value)
         for part in parts:
@@ -638,10 +653,16 @@ def _collect_class(value: ClassValue, res: dict[str, bool]) -> None:
         for item in value:
             _collect_class(item, res)
     elif isinstance(value, Mapping):
-        res.update(value)
+        _merge_class_mapping(value, res)
     else:
         msg = f"Invalid class value: {value!r}"
         raise TypeError(msg)
+
+
+def _merge_class_mapping(value: Mapping[Any, Any], res: dict[str, bool]) -> None:
+    """Merge a ``{class_name: enabled}`` mapping, reading each key as class text."""
+    for name, enabled in value.items():
+        res[_class_piece(name)] = enabled
 
 
 @lru_cache(maxsize=512)
@@ -706,7 +727,9 @@ def _collect_style(value: StyleValue, res: dict[str, Any]) -> None:
     elif isinstance(value, Mapping):
         for prop, val in value.items():
             if val is not None:
-                res[prop] = val  # noqa: PERF403 - avoid an intermediate mapping
+                # A Markup property name is decoded once, as a Markup value
+                # is below, so the writer does not escape it a second time.
+                res[_attribute_text(_underlying(prop))] = val
     else:
         msg = f"Invalid style value: {value!r}"
         raise TypeError(msg)
@@ -934,9 +957,12 @@ def format_attrs(attrs: Mapping[str, Any]) -> Markup:
       HTML to the text a browser would read, so a ``"`` in it cannot end
       the attribute.
 
-    Each name is checked to be well formed, but names that ``c-bind``
-    refuses, such as ``onclick`` or ``srcdoc``, are not refused here.
-    Choose the names in your own code; never use keys from request data.
+    Each name is checked to be well formed. Names that ``c-bind`` refuses
+    are still accepted here: ``onclick`` and other handlers, ``srcdoc`` and
+    other names whose value the browser reads as markup, and the names
+    Citry uses to find its own elements (``c-render-id``, ``data-cid-*``,
+    ``data-ccss-*``). Choose the names in your own code; never use keys
+    from request data.
 
     Example::
 

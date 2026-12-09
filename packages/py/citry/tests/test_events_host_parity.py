@@ -10,6 +10,7 @@ comparison, so it gets its own test of the same response headers.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import re
@@ -34,6 +35,7 @@ if not settings.configured:
     settings.configure(ALLOWED_HOSTS=["*"])
     django.setup()
 
+from django.http import HttpRequest  # noqa: E402
 from django.test import Client  # noqa: E402
 from django.test.utils import override_settings  # noqa: E402
 from django.urls import clear_url_caches, include, path  # noqa: E402
@@ -41,11 +43,13 @@ from django.utils.decorators import decorator_from_middleware  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from citry import Citry, Component  # noqa: E402
+from citry.contrib.asgi import asgi_app  # noqa: E402
 from citry.contrib.django import urlpatterns as django_urlpatterns  # noqa: E402
 from citry.contrib.fastapi import mount as mount_fastapi  # noqa: E402
 from citry.contrib.wsgi import wsgi_app  # noqa: E402
 from citry.ext.events import event  # noqa: E402
 from citry.ext.events.tokens import mint_state_token  # noqa: E402
+from citry.util.routing import RouteResponse  # noqa: E402
 
 SIGNING_KEY = "wp18-host-parity-secret"
 FIXED_NOW = 1_700_000_000.0
@@ -99,6 +103,18 @@ def _fixture_component(c: Citry) -> type[Component]:
             @event(methods=("GET",))
             def echo(self, data: _TextIn) -> dict[str, str]:
                 return {"echo": data.text}
+
+            @event(methods=("GET",))
+            def peek(self, state: ParityState) -> dict[str, str]:
+                return {"text": state.text}
+
+            @event(methods=("GET",), bundle=False)
+            def localized(self, state: ParityState) -> RouteResponse:
+                return RouteResponse(
+                    content=state.text,
+                    content_type="text/plain",
+                    headers=(("Vary", "Accept-Language"), ("Cache-Control", "public, s-maxage=60, max-age=10")),
+                )
 
             @event(methods=("PUT", "DELETE"))
             def replace(self, data: _TextIn) -> dict[str, str]:
@@ -205,10 +221,10 @@ class _MountedHost:
             return self.client.post(url, data=body, content_type=content_type, headers=RUNTIME_HEADERS)
         return self.client.post(url, content=body, headers={"Content-Type": content_type, **RUNTIME_HEADERS})
 
-    def get(self, event_name: str, query: dict[str, str]) -> _Response:
+    def get(self, event_name: str, query: dict[str, str], headers: dict[str, str] | None = None) -> _Response:
         if self.name == "django":
-            return self.client.get(self.event_url(event_name), data=query)
-        return self.client.get(self.event_url(event_name), params=query)
+            return self.client.get(self.event_url(event_name), data=query, headers=headers)
+        return self.client.get(self.event_url(event_name), params=query, headers=headers)
 
     def post_form(self, event_name: str, fields: dict[str, str]) -> _Response:
         if self.name == "django":
@@ -337,6 +353,37 @@ def _stateless_get(host: _MountedHost) -> _Snapshot:
         {"ok": True, "actions": [{"action": "data", "value": {"echo": "hello"}}]},
     ]
     return snapshot
+
+
+def _stateful_get_token_header(host: _MountedHost) -> tuple[Any, ...]:
+    # The browser sends a GET call's State token in a header, which every
+    # host must hand to Citry, and the answer must vary on it.
+    token = _token(host.component, text="from header")
+    response = host.get("peek", {}, headers={"X-Citry-State-Token": token})
+    snapshot = _json_snapshot(response)
+    assert snapshot.body["results"][0]["actions"] == [{"action": "data", "value": {"text": "from header"}}]
+    vary = tuple(_header_values(response, "vary"))
+    assert vary == ("X-Citry-Page-Nonce, X-Citry-State-Token",)
+    conflict = _json_snapshot(
+        host.get("peek", {"_citry_state_token": "other"}, headers={"X-Citry-State-Token": token})
+    )
+    assert conflict.status == 400
+    assert conflict.body["results"][0]["error"]["code"] == "protocol_mismatch"
+    assert conflict.cache_control == "no-store"
+    # A handler's own Vary is extended in place, since Django refuses a
+    # repeated header, and its shared-cache policy is narrowed to the
+    # visitor's browser because the URL does not carry the token.
+    own = host.get("localized", {}, headers={"X-Citry-State-Token": token})
+    assert own.status_code == 200
+    own_marks = (
+        tuple(_header_values(own, "vary")),
+        tuple(_header_values(own, "cache-control")),
+    )
+    assert own_marks == (
+        ("Accept-Language, X-Citry-Page-Nonce, X-Citry-State-Token",),
+        ("private, max-age=10",),
+    )
+    return snapshot, conflict, vary, own_marks
 
 
 def _validation_and_unknown_errors(host: _MountedHost) -> tuple[_Snapshot, _Snapshot]:
@@ -537,6 +584,7 @@ _Scenario = Callable[[_MountedHost], Any]
 SCENARIOS: tuple[Any, ...] = (
     pytest.param(_happy_stateful_render, id="happy-stateful-render"),
     pytest.param(_stateless_get, id="stateless-get"),
+    pytest.param(_stateful_get_token_header, id="stateful-get-token-header"),
     pytest.param(_validation_and_unknown_errors, id="validation-and-unknown-errors"),
     pytest.param(_unknown_component, id="unknown-component"),
     pytest.param(_mixed_batch, id="mixed-batch-always-200"),
@@ -604,7 +652,14 @@ def test_django_and_fastapi_have_the_same_events_http_contract(scenario: _Scenar
 
 
 def _wsgi_call(
-    citry: Citry, method: str, path: str, *, body: bytes = b"", content_type: str = "", query: str = ""
+    citry: Citry,
+    method: str,
+    path: str,
+    *,
+    body: bytes = b"",
+    content_type: str = "",
+    query: str = "",
+    headers: dict[str, str] | None = None,
 ) -> tuple[str, list[tuple[str, str]], bytes]:
     """Run one request through the WSGI adapter, returning the status line, the headers, and the body."""
     environ: dict[str, Any] = {
@@ -617,6 +672,8 @@ def _wsgi_call(
     }
     if content_type:
         environ["CONTENT_TYPE"] = content_type
+    for name, value in (headers or {}).items():
+        environ[f"HTTP_{name.upper().replace('-', '_')}"] = value
     sent: dict[str, Any] = {}
 
     def start_response(status: str, headers: list[tuple[str, str]]) -> None:
@@ -648,6 +705,21 @@ def test_wsgi_sends_nosniff_with_every_kind_of_events_response() -> None:
         assert by_name.count(("x-content-type-options", "nosniff")) == 1
         assert [value for name, value in by_name if name == "x-content-type-options"] == ["nosniff"]
         assert dict(by_name)["content-type"].startswith(expected_type)
+
+
+def test_wsgi_reads_the_state_token_header_on_a_get_call() -> None:
+    citry = Citry(secret=SIGNING_KEY)
+    citry.set_mounted_prefix("/citry")
+    component = _fixture_component(citry)
+    token = _token(component, text="from header")
+
+    status, headers, payload = _wsgi_call(
+        citry, "GET", f"/ext/events/e/{component.class_id}/peek", headers={"X-Citry-State-Token": token}
+    )
+
+    assert status.startswith("200")
+    assert json.loads(payload)["results"][0]["actions"] == [{"action": "data", "value": {"text": "from header"}}]
+    assert {name.lower(): value for name, value in headers}["vary"] == "X-Citry-Page-Nonce, X-Citry-State-Token"
 
 
 def test_wsgi_answers_a_too_deep_json_body_with_a_400() -> None:
@@ -746,3 +818,161 @@ def test_django_can_attach_host_middleware_to_one_exact_event_url() -> None:
     assert sibling.status_code == 200
     assert "X-WP18-Policy" not in sibling.headers
     assert _ExactSaveMiddleware.paths == [save_url]
+
+
+def _render_inputs_component(c: Citry) -> type[Component]:
+    """A component whose template reads one global and one provided value that only `_render_inputs` supplies."""
+
+    class GreetState:
+        count: int = 0
+
+    class Greet(Component):
+        citry = c
+
+        class Kwargs:
+            count: int = 0
+
+        State = GreetState
+
+        class Events:
+            def bump(self, state: GreetState) -> Any:
+                state.count += 1
+                return Greet(count=state.count)
+
+        def template_data(self, kwargs: Kwargs, slots: Any) -> dict[str, Any]:
+            return {"count": kwargs.count, "locale": self.inject("locale")}
+
+        template = """
+            <p>{{ who }} {{ locale }} {{ count }}</p>
+        """
+
+    return Greet
+
+
+def _render_inputs_citry(seen: list[Any]) -> Citry:
+    def render_inputs(request: Any) -> dict[str, Any]:
+        seen.append(request)
+        return {"template_globals": {"who": request.headers.get("x-user")}, "provides": {"locale": "en-GB"}}
+
+    citry = Citry(secret=SIGNING_KEY, extensions_defaults={"events": {"_render_inputs": render_inputs}})
+    citry.set_mounted_prefix("/citry")
+    return citry
+
+
+def _render_inputs_envelope(component: type[Component]) -> bytes:
+    call = {
+        "componentClassId": component.class_id,
+        "handlerName": "bump",
+        "callerRenderId": "inputs_i1",
+        "args": {},
+        "stateToken": mint_state_token(
+            component.State(), class_id=component.class_id, secret=SIGNING_KEY, max_age=None, max_bytes=8192
+        ),
+    }
+    return json.dumps({"protocol": "citry-events/1", "requestId": "inputs", "calls": [call]}).encode()
+
+
+def _wsgi_render_inputs_call(citry: Citry, path: str, body: bytes, headers: dict[str, str]) -> tuple[int, bytes]:
+    environ: dict[str, Any] = {
+        "REQUEST_METHOD": "POST",
+        "PATH_INFO": path,
+        "SCRIPT_NAME": "",
+        "QUERY_STRING": "",
+        "CONTENT_TYPE": ENVELOPE_CONTENT_TYPE,
+        "CONTENT_LENGTH": str(len(body)),
+        "wsgi.input": io.BytesIO(body),
+        **{f"HTTP_{name.upper().replace('-', '_')}": value for name, value in headers.items()},
+    }
+    sent: dict[str, Any] = {}
+
+    def start_response(status: str, _headers: list[tuple[str, str]]) -> None:
+        sent["status"] = int(status.split(maxsplit=1)[0])
+
+    payload = b"".join(wsgi_app(citry)(environ, start_response))
+    return sent["status"], payload
+
+
+def _asgi_render_inputs_call(citry: Citry, path: str, body: bytes, headers: dict[str, str]) -> tuple[int, bytes]:
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": path,
+        "root_path": "",
+        "query_string": b"",
+        "headers": [
+            (b"content-type", ENVELOPE_CONTENT_TYPE.encode()),
+            *((name.lower().encode(), value.encode()) for name, value in headers.items()),
+        ],
+    }
+    messages = [{"type": "http.request", "body": body, "more_body": False}]
+    sent: dict[str, Any] = {"body": b""}
+
+    async def receive() -> dict[str, Any]:
+        return messages.pop(0)
+
+    async def send(message: dict[str, Any]) -> None:
+        if message["type"] == "http.response.start":
+            sent["status"] = message["status"]
+        elif message["type"] == "http.response.body":
+            sent["body"] += message.get("body", b"")
+
+    asyncio.run(asgi_app(citry)(scope, receive, send))
+    return sent["status"], sent["body"]
+
+
+def _django_render_inputs_call(citry: Citry, path: str, body: bytes, headers: dict[str, str]) -> tuple[int, bytes]:
+    module_name, override = _install_django_urlconf(citry)
+    try:
+        response = Client().post(f"/citry{path}", data=body, content_type=ENVELOPE_CONTENT_TYPE, headers=headers)
+    finally:
+        override.disable()
+        sys.modules.pop(module_name, None)
+        clear_url_caches()
+    return response.status_code, response.content
+
+
+_RENDER_INPUTS_HOSTS = {
+    "wsgi": _wsgi_render_inputs_call,
+    "asgi": _asgi_render_inputs_call,
+    "django": _django_render_inputs_call,
+}
+
+
+@pytest.mark.parametrize("host", sorted(_RENDER_INPUTS_HOSTS))
+def test_every_host_applies_render_inputs_to_a_render(host: str) -> None:
+    seen: list[Any] = []
+    citry = _render_inputs_citry(seen)
+    component = _render_inputs_component(citry)
+    path = f"/ext/events/e/{component.class_id}/bump"
+
+    status, payload = _RENDER_INPUTS_HOSTS[host](
+        citry, path, _render_inputs_envelope(component), {"X-Citry-Events": "1", "X-User": "Ada"}
+    )
+
+    assert status == 200
+    [action] = json.loads(payload)["results"][0]["actions"]
+    assert action["action"] == "render"
+    assert '"Ada"' in action["html"]
+    assert '"en-GB"' in action["html"]
+    # The function gets the call's request, with the host's own request object.
+    [request] = seen
+    assert request.headers.get("x-user") == "Ada"
+    if host == "django":
+        assert isinstance(request.native, HttpRequest)
+    else:
+        assert request.native is not None
+
+
+@pytest.mark.parametrize("host", sorted(_RENDER_INPUTS_HOSTS))
+def test_no_host_asks_for_render_inputs_before_the_csrf_check_passes(host: str) -> None:
+    seen: list[Any] = []
+    citry = _render_inputs_citry(seen)
+    component = _render_inputs_component(citry)
+    path = f"/ext/events/e/{component.class_id}/bump"
+
+    # A JSON call without the X-Citry-Events header fails Citry's CSRF check.
+    status, payload = _RENDER_INPUTS_HOSTS[host](citry, path, _render_inputs_envelope(component), {"X-User": "Ada"})
+
+    assert status == 403
+    assert json.loads(payload)["results"][0]["error"]["code"] == "csrf_failed"
+    assert seen == []

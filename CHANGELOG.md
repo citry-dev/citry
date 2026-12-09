@@ -1,5 +1,645 @@
 # Release notes
 
+## v1.3.0
+
+Citry 1.3.0 is a security release. In Events, it fixes these problems:
+an `async def` guard, `_context` function or `_csrf` function never ran;
+a handler's own guard turned off the component's guard; a guard that
+returned `False` let the call through; and deeply nested event data or
+State writes could end the server process on PyPy. It also renews State
+tokens that are in use, so a page in use no longer gets the "page is out
+of date" error (`stale_state`), and adds helpers that check redirect
+URLs. Some changes refuse code or calls that 1.2.0 accepted, so read the
+Changed section and the entries that start with "Security:" before you
+upgrade. The PyPy fixes change nothing on CPython. Citry applies them on
+every Python implementation except CPython, such as GraalPy. Citry 1.3.0
+still requires citry-core 2.1.2.
+
+### Added
+
+- A page that is in use no longer gets `stale_state` (the "page is out
+  of date" error) when its State token gets old. A call made once the
+  token is past half its lifetime (12 hours by default, or half your
+  `State._max_age`) now gets a new token, even when the call does not
+  change State. A component that gets no call in the second half of
+  its token's lifetime still expires. A renewal sends the public State
+  again, so a watcher on an object or list field of `$state` runs. With
+  server-stored State, each new token adds one cache entry. See
+  [Treat State as input](https://citry.dev/security/#treat-state-as-client-input).
+- You can now check that a redirect URL from the request stays on your
+  site with `local_url_or()` and `is_local_url()` from
+  `citry.ext.events`, for example
+  `actions.Redirect(local_url_or(data.next, "/"))`. They read the URL
+  the way a browser does, so `//other.example` and `/\other.example`
+  get the fallback. Pass `allowed_hosts` to also accept a full URL on
+  your site. See
+  [Check redirect URLs](https://citry.dev/security/#check-redirect-urls).
+- `RouteRequest` has a new `scheme` field: `"http"` or `"https"`, as
+  your server reports it. The ASGI, WSGI and Django adapters fill it in.
+  If you build a `RouteRequest` yourself, set it, because Events skip
+  the https `Origin` check when it is empty.
+- `citry check` now knows the `switch` attribute of `<input>`. It
+  reports `switch="false"`, which still turns the switch on
+  (`rule_invalid_attribute_value`), and suggests `switch` for a typo
+  such as `swich` (`rule_misspelled_attribute`). Both rules are errors
+  by default, so a template with either now fails `citry check`.
+
+### Changed
+
+- Security: Events now refuse a call that is not a `GET`, with status
+  403 and `csrf_failed`, when your server says it arrived over https
+  and its `Origin` header is not https. This stops a plain-http page on
+  the same host from calling your app. 1.2.0 accepted these calls.
+  Citry already refused them from browsers that send `Sec-Fetch-Site`,
+  so browser traffic on a correctly configured site should not change.
+  Behind a proxy that serves your site over https and passes plain http
+  to your app, nothing changes. If your site is served to browsers
+  over plain http while your server says https, every call that is
+  not a `GET` now fails; see
+  [Fix an http Origin](https://citry.dev/advanced/web-frameworks/#fix-an-http-origin).
+- Citry's browser code now sends a GET event call's State token in the
+  `X-Citry-State-Token` header instead of the URL, so server and proxy
+  access logs do not record it by default. The server still reads the
+  `_citry_state_token` query parameter, so clients that send it there
+  keep working. A GET call that sends different tokens in the header and
+  the query parameter gets a `400` error, so a URL cannot choose a token
+  other than the one the browser sent. If a server from an earlier
+  release answers `invalid_state`, as during a deploy or after a
+  rollback, the browser sends the call once more with the token in the
+  URL; a custom transport's `send` then runs twice for that call. If
+  your event URL is on another origin and your CORS setup lists the
+  allowed request headers, add `X-Citry-State-Token`. When a GET call
+  sends the header and the handler sets its own `Cache-Control`, Citry
+  makes the policy `private` and drops `public`, `s-maxage`, and
+  CDN-only headers such as `CDN-Cache-Control`, so a CDN that ignores
+  `Vary` cannot give one visitor's answer to another. See
+  [Allow GET requests](https://citry.dev/events/routes/#expose-a-read-only-get-endpoint).
+- Security: `actions.Dispatch` now raises `ValueError` for the name of
+  a standard DOM event, such as `click`, `submit`, `input`, `change`,
+  `keydown` or `focus`, because the event would run the page's own
+  listeners for it, including `@c-*` bindings that call the server.
+  This includes common words that are also browser events, such as
+  `close`, `toggle`, `error`, `load`, `message`, `select` and
+  `progress`. It also refuses names that start with `vue:` or `vnode-`,
+  as it already refused `citry:`. Letter case is ignored in every
+  check, so `Citry:ready` is now refused like `citry:ready`.
+  `Citry.events.applyActions` in the browser refuses the same names.
+  If you dispatch such a name, prefix it with your component's name
+  and listen for the new name:
+
+    ```python
+    actions.Dispatch("click")          # now raises ValueError
+    actions.Dispatch("TaskRow:click")  # works
+    ```
+
+    See [`Dispatch` browser events](https://citry.dev/events/actions/#notify-browser-code-that-something-happened).
+- Security: a call that a guard refuses now gets the guard's error,
+  such as 403, even when its args are invalid; 1.2.0 answered 422
+  `invalid_args` and listed the invalid fields. Events now run
+  `_context` and the guards before they check the args against the
+  handler's `data` class, so both also run, with any side effects, for
+  calls whose args are invalid. A guard that reads `self.event.args` can
+  see a missing key or a value of the wrong type, and a guard that
+  raises on one answers 500, so read each value with `.get()` and check
+  its type. The experimental `on_event` hook now runs before the check
+  too, and when it answers a call, Citry skips the check. As in 1.2.0, a
+  guard sees the browser's writes to `State._model` fields, so leave the
+  fields a guard decides on out of `_model`. See
+  [Authorize every event](https://citry.dev/security/#authorize-every-event).
+
+### Fixes
+
+- Security: an `async def` event guard, `_context` or `_csrf` function
+  is now refused with an error when the component class is defined.
+  Citry calls these without awaiting them, so the code inside an async
+  one never ran: an async guard let every call through, and an async
+  `_csrf` function skipped your own token check. An app that has one
+  now fails at startup: rewrite the function as a plain `def`. A plain
+  `def` guard or `_csrf` function that returns a coroutine, another
+  awaitable, a generator or an async generator now fails the call, and
+  so does a `_context` that returns a coroutine. See
+  [GHSA-gj9m-wwqx-m37j](https://github.com/citry-dev/citry/security/advisories/GHSA-gj9m-wwqx-m37j).
+- Security: a handler's own `@event(guard=...)` now runs after the
+  component's `_guard` (or the app-wide `_guard` in
+  `extensions_defaults["events"]`) instead of replacing it, and either
+  one can refuse the call. A call the component's guard refuses now
+  fails on every handler of the component, including handlers with
+  their own guard. To let a public handler through, return early from
+  `_guard` when `self.event.name` names it, or set
+  `@event(component_guard=False)` on the handler, which skips the
+  component's or app-wide `_guard` for that handler only. See
+  [GHSA-2jch-pr4c-gf9m](https://github.com/citry-dev/citry/security/advisories/GHSA-2jch-pr4c-gf9m).
+- Security: applying `@event(...)` to a function that already has
+  `@event` settings (two stacked decorators, or one function decorated
+  again for another class) now raises an error, and so does a decorator
+  above `@event(...)` that keeps `__wrapped__` but drops the settings.
+  Code that did this loaded in 1.2.0, but only one set of settings took
+  effect, so a `guard=` could be dropped without an error. Put every
+  setting in one `@event(...)`, and write decorators with
+  `functools.wraps`. A handler now also keeps the `@event` settings it
+  had when its class was created, so changing the function's `@event`
+  settings later does not change how that class's handler behaves, and
+  a function used as a `ViewEvents` verb handler in one class no longer
+  changes the HTTP methods it accepts in another class. See
+  [GHSA-2jch-pr4c-gf9m](https://github.com/citry-dev/citry/security/advisories/GHSA-2jch-pr4c-gf9m).
+- Security: an event guard that returns any false value except `None`
+  (such as `False`, `0`, or an empty list or QuerySet), or an exception
+  other than `EventError`, now refuses the call with a 403, and one that
+  returns an `EventError` refuses it with that error's status and
+  message, as if it had raised it. Before, a guard written as
+  `return user.is_staff` or `return Document.objects.filter(owner=user)`
+  let every caller through. `None` and `True` let the call go ahead. A
+  guard that returns a function, as `return self.can_edit` does without
+  the `()`, fails the call with a 500 and logs the guard's name. Any
+  other true value lets the call go ahead and logs a warning that names
+  the guard and the component. A returned value whose true-or-false test
+  raises an error fails the call with a 500. See
+  [GHSA-2jch-pr4c-gf9m](https://github.com/citry-dev/citry/security/advisories/GHSA-2jch-pr4c-gf9m).
+- Security: on PyPy, the nesting limit for event data and browser writes
+  to State is now 32 levels, down from 64, so that PyPy's stack can hold
+  the check. Data nested deeply enough to end the server process in
+  earlier releases gets a 422 instead. Wrap validators, unions,
+  `Sequence[...]` fields and `OnErrorOmit` items each count as more than
+  one level, and so does each level of a recursive type with a
+  `WrapSerializer` or other serializer function, so on PyPy some data
+  that earlier releases accepted gets a 422 that says it is nested too
+  deeply. The limit does not stop every case. The process can still end
+  if your schema has many validators at each level (especially with a
+  free-form field deep inside it), if a handler stores event data in a
+  State field of a different type that has a serializer, if a handler
+  stores a Pydantic class built from a plain dataclass `data` class in a
+  free-form State field such as `Any`, or if your own code validates
+  nested data again. See
+  [Event data on PyPy](https://citry.dev/security/#event-data-on-pypy)
+  and
+  [GHSA-29wx-2wvw-8962](https://github.com/citry-dev/citry/security/advisories/GHSA-29wx-2wvw-8962).
+- Security: on PyPy, a component whose event `data` class or
+  browser-writable State field holds a recursive type inside
+  `Json[...]`, such as a model that can hold itself or a recursive list
+  alias, now raises `ValueError` when it is defined, so the app fails
+  at import. A class that Citry first meets at a call, such as a
+  Pydantic model inside a plain dataclass, gets a 422 for that call
+  instead. Give the recursive type that the error names a wrap
+  validator of its own, or use `Json[Any]` or `Json[JsonValue]` for
+  free-form JSON. In a `data` class you can instead change `Json[Tree]`
+  to `Tree`; the field then takes the value itself, not JSON text.
+- Security: on PyPy, a State that Citry checks only as JSON text, such
+  as one with `strict=True`, now raises `ValueError` when a field the
+  browser may write holds a recursive type of any kind, such as a
+  recursive list alias; earlier releases refused only a recursive
+  class there. Make the State lax, leave the field out of `_model`, or
+  give the recursive type a wrap validator of its own.
+- Security: on PyPy, defining a component now raises `ValueError` in two
+  cases. In the first, its event `data` class or a State field has a
+  serializer whose return type leads into a recursive type with a
+  serializer of its own, such as
+  `Annotated[Any, PlainSerializer(f, return_type=Tree)]`. In the second,
+  a recursive type in that `data` class or State field has a
+  `PlainValidator` on one of its levels, as in
+  `Tree = Annotated[list[Tree], PlainValidator(f)]`. In both, Pydantic
+  calls Python at every level of the value when Citry writes the State
+  out. Remove `return_type`, annotate a `field_serializer` or
+  `model_serializer` as returning `Any`, or use an `AfterValidator` or
+  `WrapValidator` in place of the `PlainValidator`. The first case also
+  refuses two shapes that would not end PyPy: a recursive return type
+  whose only serializer is on a value that does not nest, such as a
+  `field_serializer` for a date field, and a recursive Pydantic
+  dataclass whose wrap `field_serializer` is annotated as returning its
+  own type. Annotate those serializers as returning `Any`.
+- When an event guard, `_context`, an `on_event` hook or a State
+  validator raises an unexpected error, the server log, and in debug
+  mode the error message, now name the function that failed instead of
+  the event handler, which never ran.
+- A component with Events that comes from the render cache now writes
+  the same HTML as when it renders without the cache. Earlier releases
+  gave its root element an extra `data-cid` attribute.
+- On free-threaded Python with the GIL off, the request data from an
+  Events check that failed, and the result of one that passed, are now
+  freed about a second after your code lets go of them, not up to 60
+  seconds later.
+- With `State._storage = "server"`, a call that changes State no longer
+  leaves an unused entry in your cache when its answer cannot carry the
+  new token. That covers a form posted without JavaScript, and a call
+  that fails because a public State value is one the browser cannot read.
+
+## v1.2.0
+
+Citry 1.2.0 adds Experimental APIs for host integrations such as
+citry-django: CSRF names set in Python, the CSP nonce for fragments
+that a host's own requests load, and `CitryRender.needs_csrf_token()`.
+It still requires citry-core 2.1.2.
+
+### Added
+
+- Experimental: you can now name your CSRF cookie and header in Python,
+  with `_csrf_cookie` and `_csrf_header` in
+  `extensions_defaults["events"]`, and Citry's browser code uses them.
+  Integrations that embed Citry in another framework, such as
+  citry-django, no longer need a script that calls `Citry.configure()`
+  for this, except on a page without a CSP nonce that only gets
+  fragments. See
+  [CSRF cookie and header](https://citry.dev/security/#csrf-names).
+- Experimental: a fragment that your own code loads, with htmx or
+  `fetch()`, can now carry the CSP nonce of the tab that asked for it,
+  even with several tabs open. Send `Citry.pageNonce()` in the
+  `X-Citry-Page-Nonce` header and pass
+  `page_nonce_from_headers(request.headers)` as `csp_nonce`; an Events
+  `Render` uses the header on its own. Integrations such as citry-django
+  can stop keeping the nonce in the session. See
+  [Nonces in fragments](https://citry.dev/security/#html-fragments).
+- You can now ask a render, before you serialize it, whether the
+  browser may send Citry's CSRF token from it, with the Experimental
+  `CitryRender.needs_csrf_token()`. It covers Events calls and the
+  i18n message requests of a locale switch. It is for host integrations
+  such as citry-django, which can use it to set the CSRF cookie only on
+  pages that need it. `CitryRender.has_server_events()` answers for
+  Events calls alone. See
+  [Find renders that need the CSRF token](https://citry.dev/advanced/asset-placement/#find-renders-that-need-the-csrf-token).
+
+## v1.1.1
+
+Citry 1.1.1 changes only the package's PyPI metadata, with no code
+changes. It behaves like 1.1.0 and still requires citry-core 2.1.2.
+
+### Changed
+
+- PyPI now lists Citry under the Django (5.2 and 6.0), Flask, FastAPI
+  and AsyncIO framework classifiers, the web development topics, and
+  `Typing :: Typed`. Directories and PyPI searches can use these to
+  find it.
+
+## v1.1.0
+
+Citry 1.1.0 is a security release, and it adds the first Experimental
+APIs for the citry-django integration. It still requires citry-core
+2.1.2.
+
+### Fixes
+
+- Security: on an interactive page, a value in an HTML attribute that
+  contains `</head>` or `</body>` can no longer move Citry's CSS or JS
+  tags into that attribute. Before, the stylesheet link could end the
+  attribute and turn the rest of the value into markup that runs in
+  the browser, and a `</body>` made `serialize()` fail. Citry now puts
+  its tags only at the page's real `</head>` and `</body>`, in any
+  letter case, and at the start or end of the output when the page has
+  none or when Citry cannot tell which one is real. See
+  [GHSA-5mm2-p7xq-jchq](https://github.com/citry-dev/citry/security/advisories/GHSA-5mm2-p7xq-jchq).
+- You can now pass a `str` subclass, such as the `SafeString` URL
+  that django-compressor produces, as `Script(url=...)` or
+  `Style(url=...)`. Before, a page that Vue renders or an Events
+  response failed with "Prepared browser asset URL differs from its
+  structured dependency URL". Citry still checks such a URL like any
+  other.
+- An Events `Render` no longer fails with "unsupported raw output:
+  Markup" when a `Markup` value reaches the rendered component, such as
+  slot content passed from Python. It now renders as on the first page
+  load, with the same checks.
+
+### Added
+
+- Experimental, groundwork for the citry-django integration: you can
+  now get a render's asset tags apart from its HTML with
+  `serialize_result(deps_position="separate")`, so a page that combines
+  several renders writes shared tags, such as the browser runtime,
+  once. `combine_assets()` does that for you, with one stylesheet tag
+  for all the Vue apps that load the same file.
+  `CitryRender.needs_browser_runtime()` returns whether
+  a render needs the browser runtime. See
+  [Combine several renders](https://citry.dev/advanced/asset-placement/#combine-several-renders).
+- Experimental, groundwork for the citry-django integration: the asset
+  tags that `deps_position="separate"` returns now say which components
+  declared each tag and whether it holds one render's data, in each
+  group's `css_entries` and `js_entries`. A tool that bundles tags can
+  use them instead of reading the tags' attributes. See
+  [Find a tag's components](https://citry.dev/advanced/asset-placement/#find-a-tags-components).
+- Experimental, groundwork for the citry-django integration: when you
+  serialize a child render on its own and it holds slot content from
+  outside it, Citry now raises `OutsideSlotContentError`, so you can
+  catch that case by type. It is a subclass of `TypeError`, so existing
+  handlers keep working.
+- An interactive component can now hold HTML from a template with
+  foreign spans, such as a fill with Django tags, on the first render
+  and in an Events `Render`. Citry inserts it as static HTML that Vue
+  never compiles, and raises an error that names the problem when the
+  HTML is not a complete fragment, holds a `<script>`, has an
+  interactive component inside one of its elements, or comes from a
+  template that also has Vue syntax such as `@click`. This prepares the
+  citry-django integration. See
+  [Put foreign output inside interactive components](https://citry.dev/advanced/extensions/#foreign-output-in-vue).
+- Experimental, groundwork for the citry-django integration: you can
+  catch each of those errors by type. They subclass `StaticHtmlError`:
+  `IncompleteStaticHtmlError`, `VueInsideStaticHtmlError`,
+  `ScriptInStaticHtmlError`, `VueSyntaxInStaticHtmlError`, and
+  `StaticHtmlPlacementError`. Each one also subclasses the `ValueError`
+  or `TypeError` that Citry raised before, so existing handlers keep
+  working.
+- Experimental: a component that an event handler returns can now
+  read request values such as the current user or the locale, as it
+  does when a view renders the page. Set `_render_inputs` in
+  `extensions_defaults["events"]`, or on one component's `Events`
+  class, to a function that takes the event call's `EventRequest` and
+  returns a `RenderInputs` dict (from `citry.ext.events`): the `template_globals` and `provides`
+  Citry passes to `.render()` for that call's renders. See
+  [Pass request values](https://citry.dev/events/actions/#give-every-render-the-request-values).
+
+## v1.0.3
+
+Citry 1.0.3 is a security release. It requires citry-core 2.1.2, which
+installs with it.
+
+### Fixes
+
+- Security: template text can no longer read private attributes
+  through a string's `format` method, or run a method marked `@unsafe`
+  or `alters_data` by passing it to another function, such as the `key`
+  of `list.sort`. The fix is in citry-core 2.1.2; its changelog lists
+  what the sandbox now refuses. See
+  [GHSA-c42m-36vw-xvm3](https://github.com/citry-dev/citry/security/advisories/GHSA-c42m-36vw-xvm3).
+
+## v1.0.2
+
+Citry 1.0.2 is a patch release with browser runtime, Events and render-cache
+fixes. It still requires citry-core 2.1.1. citry-ui 0.7.0 is released at the
+same time.
+
+### Fixes
+
+- The check that an extension's `on_serialize` hook kept the element
+  Vue mounts on now reads the elements inside it the way a browser
+  does. A hook result that a browser reads correctly, such as one
+  with a `<p>` that a later `<div>` closes, no longer fails with
+  "Vue serialization hooks must preserve exactly one empty Citry
+  mount host", and content after an end tag that a browser ignores,
+  such as `</link>`, now counts as inside that element.
+- The browser i18n runtime now reports a format profile, parser or
+  message ID named after a built-in JavaScript object member, such as
+  `constructor` or `__proto__`, as unknown, with the same error code as
+  any other unknown name. Before, such a name could format with default
+  options or fail with a plain `TypeError`
+  ([#701](https://github.com/citry-dev/citry/issues/701)).
+- A form control named after a built-in form method or property, such
+  as `contains` or `dispatchEvent`, no longer breaks Citry's event
+  bindings on that form or the `citry:events:*` events fired from it
+  ([#703](https://github.com/citry-dev/citry/issues/703)). Vue itself
+  can still fail on such a name; see
+  [Check form field names](https://citry.dev/security/#check-form-field-names).
+- Citry's browser code now skips a CSRF cookie whose value has a broken
+  `%` escape and uses the next cookie with the same name.
+- An Events `Render` of a region that contains `<c-i18n c-client>` no
+  longer fails with "an i18n fragment uses a different project
+  configuration" when the server lists the same formats and parsers in
+  another order ([#660](https://github.com/citry-dev/citry/issues/660)).
+- `Citry.events.applyActions()` now rejects its Promise when Citry
+  refuses a redirect, such as one to a URL with a scheme other than
+  `http:` or `https:`, so your code learns that the page did not move.
+  Before, the browser only logged an error and the Promise resolved, so
+  code that awaits `applyActions()` may now need a `catch`. A redirect
+  marked `wait: false` is still only logged. An event call whose result
+  holds such a redirect now fails the same way.
+- Without JavaScript, `actions.Redirect("http:next")` on an `http:` page
+  (or `"https:next"` on an `https:` page) now lands next to the page, as
+  it does with JavaScript. Before, it landed next to the handler's URL,
+  usually on a "not found" page.
+- A 405 answer from the ASGI and WSGI adapters now carries an `Allow`
+  header that names the methods the route accepts, as HTTP requires. On
+  every adapter, including Django, the list names `HEAD` wherever the
+  route accepts `GET`.
+- A component with `Cache` turned on that writes a value into a
+  `<textarea>` no longer comes back with an empty textarea when its
+  render is replayed from the cache.
+- With a configured cache, the stylesheet a `css_data()` component links
+  no longer answers 404 when the cache dropped its entry after the
+  render. Citry now writes it again when it writes the page.
+- A Django lazy translation, such as `gettext_lazy("active")`, now works
+  as a class name in `c-class`, in a list or as a dict key. It used to
+  raise.
+- A `Markup` dict key in `c-class` or `c-style` is no longer escaped twice.
+- A carriage return in an attribute value set from Python is now written
+  as `&#13;`, so the browser keeps it rather than reading a line feed.
+  Server-rendered HTML on an interactive Vue page is not changed.
+- With `security_csp` turned on, Citry now warns when it leaves the
+  element Vue mounts into empty because the server-rendered HTML would
+  break your CSP. The warning lists what the check found. Before, it
+  said nothing.
+
+## v1.0.1
+
+Citry 1.0.1 is a security release. It requires citry-core 2.1.1, which
+installs with it. citry-ui 0.6.1 is released at the same time. Some of
+the fixes refuse input or pages that 1.0.0 accepted, so read "Upgrading
+from 1.0.0" before you deploy.
+
+### Upgrading from 1.0.0
+
+- On a page whose Citry script has no CSP nonce, a Vue fragment that
+  Citry finds in the page no longer starts when it names a script Citry
+  does not serve, such as a `Script(url=...)` dependency. Start such a
+  fragment from your own script with `Citry.fragments.load()`, passing
+  only data your own server wrote, or give the page a nonce-based CSP.
+  Such a fragment also does not start when its data names Citry's files
+  on another host or under a path other than your Citry prefix, as after
+  a CDN rewrites those URLs. A CDN that serves only Citry's own script
+  still works when it keeps your Citry prefix in the script's path, such
+  as `/citry/citry.js`.
+- On a page with a nonce-based CSP, a fragment or page data block whose
+  nonce is only on its tag no longer starts. `serialize(csp_nonce=...)`
+  already writes the nonce into the JSON as well; check any middleware
+  that adds nonces by rewriting the HTML.
+- Citry's browser code now resolves a relative URL of a script or
+  stylesheet it adds against the page's address, not against a `<base>`
+  tag. A `Script(url="static/app.js")` without a leading `/` on a page
+  with a `<base>` tag now loads from the page's own folder. Write such a
+  URL from the site root, such as `Script(url="/app/static/app.js")`, so
+  it loads from the same place on every page.
+- Each `css_data()` stylesheet gets a new URL, and a cached component
+  render that includes one is rendered again the next time it is used. A
+  page that a visitor opened before the upgrade shows the component
+  without those values until it is reloaded.
+- If you use a shared cache, such as Redis or memcached, delete the keys
+  that earlier releases wrote for `css_data()` and `js_data()` once
+  every worker runs this release. They are the keys that match
+  `citry:*:css:*` or `citry:*:js:*` and do not contain `:component:`,
+  and every key that starts with `citry:vue-style:`. Until you delete
+  them, someone can still confirm a guessed value by timing its 404
+  once. For a component class you renamed or removed since, this works
+  on every request. Deleting them also removes stylesheets that this
+  release wrote, so a page opened before then may show components
+  without their `css_data()` values until it is reloaded. Clearing the
+  whole cache also works, but it also drops the State that Citry keeps
+  in the cache.
+- Workers that share a cache must all set `secret`, or all leave it
+  unset. While a deploy moves workers from 1.0.0, or from no `secret` to
+  a `secret`, pages that the older workers render may show components
+  without their `css_data()` values until the deploy ends.
+- If a CDN or shared proxy sits in front of Citry, purge its copies of
+  `/cache/` and `/ext/events/assets/`.
+- If your app sets `cache` but not `secret`, set `secret` when
+  `css_data()` returns values that differ between visitors. Citry logs a
+  warning in that setup.
+- To rotate `secret` while old and new workers run at the same time,
+  deploy the new secret as the second entry first, and move it to the
+  front in a later deploy. A worker that does not hold the new secret
+  yet refuses the State and stylesheet URLs made with it.
+- When a `<c-element>` gets `svg` or `math` from `c-is` or `c-bind`, its
+  body may hold text, `{{ }}` values, nested `<c-element>` tags, and
+  elements written in the template. Citry now raises `ValueError` for a
+  `Markup` value that holds a tag, and for a `<c-raw>` block, a child
+  component, a `<c-slot>`, or a `<script>` element in that body. Write
+  the `<svg>` or `<math>` element directly in the template when it needs
+  such content, for example in a `c-if` branch.
+- A `<c-slot>` in such a body raises when a template fills it, even
+  with plain text. A slot that the caller fills from Python with a
+  plain `str` still renders, because Citry escapes it. So `<c-i18n>`
+  with a `tag` of `svg`, and Citry UI layout components given
+  `attrs={"is": "svg"}`, raise when their content is written in a
+  template.
+- The same applies when data chooses the MathML tag `mglyph` or
+  `malignmark`.
+- In an interactive component (one with `js`) and in an Events `Render`,
+  a `Markup` value that holds a `<noscript>` element now raises
+  `ValueError`, also inside a `#c-ignore` or `v-pre` element.
+- `c-bind`, and an extension's `on_attrs_resolved` hook, can no longer
+  set `ref`, `ref_for` or `ref_key`; Citry raises `ValueError`.
+- `c-ref="..."` now raises `ValueError`, whatever its value. Write
+  `ref="name"` as plain text instead.
+- The built-in `element` component raises when Python passes it a `ref`.
+- A `<c-element>` with `c-is` or `c-bind` raises for `ref_for` and
+  `ref_key` written in its template. A plain text `ref="name"` on it
+  still works.
+- Events now refuses a `Decimal` argument, State write or State value
+  whose size, ignoring the sign, is 1e309 or more, or that has more than
+  308 decimal places, with a 422 `invalid_args` error. This also applies
+  to a State token that an earlier release signed, and to a State your
+  own code filled with such a number. Keep such numbers out of State, or
+  store them as text.
+- With `security_javascript="forbid"`, a page that embeds a `data:`
+  document whose type is not plain text, CSS, CSV, JSON, or a PNG, GIF,
+  JPEG, BMP or ICO image now raises. This covers a PDF, a WebP image or
+  an MP4 file opened by a frame, link, form, `<object>` or `<embed>`.
+  Serve such a file from a URL instead.
+- The output checks (`security_javascript` and `security_csp`) now also
+  read a page with a `</form>` the way Chromium and WebKit read it
+  inside a `<template>`, so a page that passed before can now raise.
+  Close every element inside a form before its `</form>` to avoid this.
+- With `security_javascript="forbid"`, an Events handler's answer to a
+  plain form post, or to a link that opens a `GET` handler, now fails
+  with a 500 error when the page it renders needs JavaScript, as a
+  normal render does. Before, Citry served that page with a warning.
+- `Citry(sandbox_expressions=...)` accepts only `True` or `False`. A
+  value such as `1`, `"yes"` or `None` now raises `TypeError` when the
+  app is built.
+
+### Fixes
+
+- Security: Citry now escapes rendered markup that a template writes
+  into an HTML attribute in every case, such as `c-title="<>{{ value
+  }}</>"` or a component input that holds such markup and is passed to
+  `c-title`. Before, three kinds of render wrote it unescaped: a
+  template that holds another template language's syntax through an
+  extension that uses the experimental `on_template_foreign_spans` hook
+  (for example, to use Django template tags); a slot rendered with
+  `str(slot)` after the page render; and a slot rendered in a worker
+  thread. A component inside such markup now raises in those renders, as
+  it already did elsewhere.
+- Security: Citry now escapes a Django `SafeString` (from `mark_safe` or
+  `format_html`) that a template writes into an HTML attribute, as it
+  already escaped `Markup`. Before, it was written unescaped by
+  `c-<name>` attributes, `c-bind`, `<c-element>` and `format_attrs()`,
+  and by `#c-key` in the three kinds of render listed above, so a `"` in
+  it could end the attribute and add another one, such as `onmouseover`.
+  A component with Vue bindings also no longer fails with a `TypeError`
+  on such a value.
+- Security: Citry now starts a Vue fragment or page data block only when
+  both its tag and its JSON data carry the page's CSP nonce. A nonce on
+  the tag used to be enough, and injected markup could take that
+  attribute from the next tag that has one.
+- Security: on a page whose Citry script has no nonce, a Vue fragment
+  found in the page now starts only when every script it names is a file
+  Citry serves from the page's own origin, it sends its server events
+  and its requests for translated messages to Citry's own routes, and it
+  mounts into the element Citry wrote for it. Injected markup could
+  start a fragment that loaded any script the page's CSP allowed, which
+  under a hash-based CSP with `'strict-dynamic'` meant a script from any
+  site.
+- Security: an injected `<base>` tag can no longer move the scripts and
+  stylesheets that Citry's browser code adds to the page, or the Citry
+  script that a fragment adds, to another site, even when the page's CSP
+  has no `base-uri`.
+- Security: someone who guesses a `css_data()` value can no longer
+  confirm it by requesting the stylesheet URL that value would produce.
+  Citry now builds that URL from the values and a key. An app that sets
+  `cache` needs `secret` set as well for this.
+- Security: Citry no longer serves a `js_data()` script that an earlier
+  release left in a shared cache. With `secret` set, it also no longer
+  serves a `css_data()` stylesheet left there.
+- Security: a `<c-element>` whose tag comes from data can no longer
+  place trusted HTML inside `<svg>` or `<math>`, where the browser reads
+  elements such as `<style>` and `<noscript>` as markup. A `Markup`
+  value that is harmless in HTML, such as sanitizer output, could run
+  script there.
+- Security: in an interactive component and in an Events `Render`, a
+  `Markup` value that holds a `<noscript>` no longer runs its contents
+  in Chromium and WebKit, the engine in Safari. Vue builds such a value
+  inside a `<template>`, where those browsers read the `<noscript>`
+  contents as markup. Citry now refuses the value on the server, and its
+  browser code refuses it too.
+- Security: a `ref`, `ref_for` or `ref_key` attribute name or `c-ref`
+  value from data no longer reaches Vue. Vue stored the element in the
+  component's own `setup()` value of that name, so data could replace a
+  value that the component showed with `v-html`, and run script.
+- Security: Citry now refuses, with the usual 422 `invalid_args` error,
+  a `Decimal` event argument, State write or State value whose size,
+  ignoring the sign, is 1e309 or more, or that has more than 308 decimal
+  places. Such a short value could make one request use gigabytes of
+  memory or hours of CPU time when a template formatted it with `.2f` or
+  `%d`, or app code called `int()` on it.
+- Security: with `security_javascript="forbid"`, an Events handler's
+  answer to a plain form post, or to a link that opens a `GET` handler,
+  now fails with a 500 error when it needs JavaScript, as a normal
+  render does. Citry used to serve it with only a warning, including a
+  `javascript:` link built from request data or an `onclick` written in
+  the template.
+- Security: the output checks (`security_javascript` and `security_csp`)
+  now find a script hidden behind a `</form>` that Chromium or WebKit
+  reads differently. Chromium differs inside a `<template>` written in
+  the page, including a declarative shadow root, which the browser shows
+  as soon as the page loads. When a script sets the HTML of a
+  `<template>`, as the security docs recommend for inserting a fragment,
+  WebKit differs, and so does Chromium for a `</form>` inside a
+  `<noscript>`. A page that passed before can now raise.
+- Security: `security_javascript` now counts a `data:` URL that a frame,
+  link, form or refresh opens as running code unless its type is plain
+  text, CSS, CSV, JSON, or a PNG, GIF, JPEG, BMP or ICO image. WebKit,
+  the engine Safari uses, shows a `data:` document as HTML when it
+  cannot display the type, such as a font, `application/octet-stream`,
+  or a listed type written with a control character such as a form feed.
+  The check also reads the `href` of a MathML element, which WebKit and
+  Firefox open like a link's, and reads an HTML `data:` URL with its
+  tabs and line breaks kept, as Chromium reads it, as well as without
+  them. A download link (`<a download>`) still allows text, images,
+  audio, video, fonts, PDF and `application/octet-stream`.
+- Security: `Citry(...)` now raises `TypeError` when
+  `sandbox_expressions` is not `True` or `False`. Such a value, like
+  `None` from an unset environment variable, `""` or `0`, used to turn
+  the expression sandbox off without an error.
+- A malformed State token, or a malformed `cache/` or `asset/` URL, now
+  gets a 403 or 404 instead of a server error when Citry's cache is a
+  Django memcached backend.
+- A `local_files = "serve"` file whose extension holds anything but
+  ASCII letters, digits and `._~+-`, or is longer than 128 characters,
+  is now written into the page, because a link to it would not load on
+  every server and cache backend.
+- Printing or logging `CitrySettings` no longer shows the `secret`.
+- Citry's browser code now refuses the same tags for a `<c-element>` as
+  the server does, such as `iframe` and `noscript`.
+
+### Added
+
+- You can now start a Vue fragment from your own script with
+  `Citry.fragments.load()`. Citry does not check the data you pass, so
+  pass only data your own server wrote.
+
 ## v1.0.0
 
 Citry 1.0.0 is the first stable release. Code that uses what the docs

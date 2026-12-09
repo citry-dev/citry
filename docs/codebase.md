@@ -328,7 +328,7 @@ weekly discovery process are defined in
 
 ### Refreshing the HTML tables
 
-Several lint rules check templates against tables in
+Several lint rules, and the name check in `actions.Dispatch`, read tables in
 [`citry/_html_attribute_values.py`](../packages/py/citry/citry/_html_attribute_values.py):
 
 - `citry.template.invalid-attribute-value` checks the value of an attribute
@@ -343,6 +343,8 @@ Several lint rules check templates against tables in
   HTML element names.
 - `citry.vue.misspelled-event` and
   `citry.browser.undeclared-component-event` read the DOM event names.
+- `actions.Dispatch` refuses every name in the DOM event names table, and
+  so does the browser runtime, which holds a copy of that table.
 
 A script generates that module from published standards and Vue's type
 declarations. The script also lists a few names and keywords by hand:
@@ -368,6 +370,15 @@ of one page instead of downloading it (`--source FILE` does this for the
 index), and `--vue-types FILE` to read another `runtime-dom.d.ts`;
 `--help` lists the page names. The generated module's docstring records
 every source and the date it was generated.
+
+The script also copies the DOM event names into
+[`_vue/client.js`](../packages/py/citry/citry/_vue/client.js), between the
+`BEGIN DOM_EVENT_NAMES` and `END DOM_EVENT_NAMES` comments. After any run,
+rebuild the browser runtime that pages load, `_vue/runtime.js`, with
+`pnpm --dir packages/js/citry-client run build`. `--client-only` copies the
+committed table into `client.js` without downloading anything. A name that
+browsers fire but no source lists goes in `SUPPLEMENTAL_EVENT_NAMES` in the
+script, with its spec reference, so that every refresh keeps it.
 
 Review the diff before committing: a new name or keyword becomes valid, and
 a removed one starts being reported. No CI job refreshes the tables, because
@@ -789,6 +800,45 @@ def check() -> list[str]:
 ```
 
 The runner prints `PASS`/`FAIL` per validator and exits non-zero if any returns problems (or raises). There is no registration, argparse, or logging boilerplate to write: keep the module to the check logic and let `validate.py` (and `check.py`) handle running and reporting. If a validator needs an extra Python dependency, add it to the root `[dependency-groups].dev`.
+
+#### Pinning GitHub Actions
+
+Every `uses:` line in `.github/workflows/` and `.github/actions/` that names
+a third-party action pins it to a full 40-character commit SHA, with the tag
+it came from in a trailing comment:
+
+```yaml
+- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+```
+
+A tag can be moved to other code by whoever controls the action's
+repository, and the next run would execute that code with this repository's
+secrets; a SHA always names the same code.
+
+Dependabot's `github-actions` entry reads the comment and opens a pull
+request that moves the SHA and the comment together. Two cases need a
+manual step:
+
+- The `toolchain` validator
+  ([`scripts/validators/toolchain.py`](../scripts/validators/toolchain.py))
+  names the SHAs of the maturin, rust-toolchain, PyPI publish, setup-uv,
+  sccache, rust-cache and pnpm setup actions. When a Dependabot pull request
+  moves one of them, update that constant in the same pull request.
+- `dtolnay/rust-toolchain` carries a date comment rather than a tag, so
+  Dependabot does not update it.
+
+To add an action, reuse the SHA other files already pin for the same tag.
+For a new tag, look up its commit with
+`gh api repos/<owner>/<repo>/git/ref/tags/<tag>`; for an annotated tag,
+follow the returned tag object with
+`gh api repos/<owner>/<repo>/git/tags/<sha>`.
+
+The `workflow_action_pins` validator
+([`scripts/validators/workflow_action_pins.py`](../scripts/validators/workflow_action_pins.py))
+fails the gate on a tag or branch reference, or on a SHA without its
+comment. Local actions (`./...`) and `docker://` images are not checked,
+and neither are the example projects' own workflows under `examples/`,
+which users copy into their own repositories.
 
 #### CI integration
 
@@ -1233,13 +1283,13 @@ When adding a new Rust dependency to any crate in the workspace, follow these gu
 
 ### Adding a new package
 
-When adding a new package to the monorepo (either a new Rust crate or a new Python package), you need to ensure that Dependabot is configured to watch its dependencies.
+When adding a new package to the monorepo (either a new Rust crate or a new Python package), you need to make sure its dependencies are watched.
 
 #### Rust packages
 
-**No additional Dependabot configuration needed** for Rust crates. All Rust dependencies are centralized in the root [`Cargo.toml`](../Cargo.toml) under `[workspace.dependencies]`, so Dependabot automatically monitors all Rust dependencies when configured for the root directory.
+**No Dependabot entry to add** for a Rust crate. Dependabot's `cargo` ecosystem is turned off for the whole workspace, because Dependabot cannot load a workspace whose path dependencies point into the `third_party/rust/ruff` submodule ([#76](https://github.com/citry-dev/citry/issues/76)). The full reasoning sits beside the commented-out entry in [`.github/dependabot.yml`](../.github/dependabot.yml).
 
-The existing Dependabot entry for `package-ecosystem: "cargo"` at the root directory will cover all Rust crates in the workspace.
+Declare the crate's external dependencies in the root [`Cargo.toml`](../Cargo.toml) under `[workspace.dependencies]`. The `rust-audit` job in [`repo--security.yml`](../.github/workflows/repo--security.yml) runs `cargo deny check advisories`, which checks them against RustSec, the Rust security advisory database. It runs on pull requests that change a lockfile or manifest, on pushes to main, and every Monday, and the Monday run opens a tracking issue when it fails. Accepted advisories are listed in [`deny.toml`](../deny.toml), each with its reason and tracking issue. A Rust dependency changes version only when someone opens a pull request that bumps it.
 
 #### Python packages
 
@@ -1689,6 +1739,57 @@ A GitHub organisation profile picture and a repository social-preview image can
 only be uploaded through the web interface; there is no API for either.
 `docs/assets/citry-avatar.png` is the file to upload for the profile picture.
 
+### Add a video thumbnail
+
+`<c-youtube-video>` shows a play button until the visitor clicks it, and loads
+nothing from YouTube or Google before that. When you add a video or re-record
+one, save its thumbnail so the box shows a picture instead of a plain dark
+background. The video id is the part after `v=` in the video's watch URL:
+
+```bash
+uv run --no-sync python \
+  -m docs_site.scripts.youtube_thumbnail <video id>
+```
+
+The script saves YouTube's 1280 by 720 picture, or the 480 by 360 one when
+YouTube has no large version, as
+`docs_site/static/img/video-thumbnails/<video id>.jpg`. It prints the
+`thumbnail` value to copy into the component:
+
+```citry-html
+<c-youtube-video
+  video_id="d3nPqvDdNB0"
+  title="50-minute Citry and Django code-along"
+  thumbnail="/static/img/video-thumbnails/d3nPqvDdNB0.jpg"
+/>
+```
+
+The picture is a file in this repository because a thumbnail linked from
+`i.ytimg.com` (YouTube's image server) would send the visitor's IP address to
+Google when the page loads. So a `thumbnail` that does not start with
+`/static/` stops the docs build with an error that names the value. Without a
+`thumbnail`, the play button sits on the plain dark box.
+
+The script prints an error and writes nothing when any of these happens:
+
+- The video id is malformed.
+- The file already exists.
+- YouTube has no thumbnail, answers with something that is not a complete
+  JPEG, or the request fails (for example a rate limit).
+
+A re-recorded video has a new id, so it gets a new file:
+
+1. Run the script for the new id.
+2. Update `video_id` and `thumbnail` in every `<c-youtube-video>`
+   (`git grep -n "c-youtube-video" docs_site/content`).
+3. Keep the old file. `docs_site/versions/` holds a built copy of each
+   released docs version, and its pages load images from the shared `/static/`
+   folder. The `snapshot_static_files` check, which `python -m docs_site
+   versions-check` runs, fails when a file one of those pages loads is gone.
+
+Add `--replace` to the command only when the picture changed on YouTube for
+the same id and every docs version should show the new one.
+
 ## Rust-First Architecture
 
 ### Core Principle
@@ -2081,10 +2182,12 @@ break a user's setup. List each one in the changelog:
 
 A minor or patch release may refuse input that earlier releases
 accepted when that is needed to fix a security problem, and its
-changelog says so. When the hole is in a released version, do not open a
-public pull request, and keep the changelog line in the private fix
-until the advisory is published. Follow Mechanism 7 in
-[`CLAUDE.md`](../CLAUDE.md) and [`SECURITY.md`](../SECURITY.md).
+changelog says so. When the hole is in a released version, build the fix
+and its changelog line in the private fork, and make them public only
+when they land for the release, as
+[Releasing advisory fixes](#releasing-advisory-fixes) describes. Follow
+Mechanism 7 in [`CLAUDE.md`](../CLAUDE.md) and
+[`SECURITY.md`](../SECURITY.md).
 
 Any other change that has to break covered behavior in a minor or patch
 release is the maintainer's decision. Ask the maintainer before you open
@@ -2539,38 +2642,60 @@ security advisory. GitHub builds such a fix in a temporary private fork of the
 repository, and the fork causes two problems for a release.
 
 **The fix has never run in CI.** GitHub Actions does not run in a temporary
-private fork, so a fix reaches `main` without a single CI run. For 0.7.0, the
-failures on Windows, Python 3.11, and Python 3.15 first appeared on `main`
-during the release. No code enforces the wait in step 4 of the list below. It
-is a rule for whoever runs the release.
+private fork, so nothing has tested the fix when it first reaches the public
+repository. After a push straight to `main` for 0.7.0, the failures on Windows,
+Python 3.11, and Python 3.15 first appeared on `main` during the release. A
+pull request catches failures in its own checks, but it runs only some of the
+Python tests, so step 4 of the list below applies to both routes. No code
+enforces that wait. It is a rule for whoever runs the release.
 
 **The fork's pull request cannot be merged.** GitHub offers no way to merge it,
-from the web page or through the API, so the fixes reach `main` another way.
-Every change a person makes reaches `main` through a pull request (see
-[How changes reach `main`](#how-changes-reach-main)), except this one.
+from the web page or through the API, so the fixes reach `main` through a
+public pull request of their own, or through a push straight to `main`.
 
-Land the fixes and publish the advisories in this order, as for 0.7.0:
+Land the fixes and publish the advisories in this order:
 
-1. In the private forks, put the fixes in one chain of commits, so `main` can
-   move to the last one in a single fast-forward. Each advisory's branch
-   merges the branches before it, so the last branch contains every fix.
-2. Move `main` to the last commit of that chain with a fast-forward, so every
-   commit keeps its hash and no merge commit is added. The rulesets in
-   [Main branch and release permissions](#main-branch-and-release-permissions)
-   block a direct push to `main`. For 0.7.0 the maintainer set **Require
-   checks for main** and **Require pull requests for main** to Disabled,
-   pushed, and set both back to Active straight away. Check afterwards that
-   their bypass lists match what that section describes.
+1. In the private forks, put the fixes in one chain of commits. Each
+   advisory's branch merges the branches before it, so the last branch
+   contains every fix. Merge current `main` into the chain too, so `main` is
+   an ancestor of its last commit: a fast-forward needs that, and the
+   rulesets require a pull request's branch to be up to date. If `main` moves
+   before the fixes land, merge it into the chain again (a merge keeps the fix
+   commits' hashes) and hold other merges to `main` until the fixes are in.
+2. Bring the chain to `main` by one of two routes. Both keep every fix
+   commit's hash, and both make the fixes public before the advisories are
+   published. The fix is public from the moment you push it, so push only
+   when you can land it as soon as its checks pass.
+   - **Through a pull request (preferred).** Push the chain's last commit to
+     a new branch in the public repository, open a pull request against
+     `main`, and merge it with a merge commit, not a squash or a rebase,
+     which would give the fix commits new hashes. This needs no change to
+     the rulesets in
+     [Main branch and release permissions](#main-branch-and-release-permissions),
+     and the pull request's CI runs before `main` moves. This is the one
+     public pull request for a hole in a released version. Describe the
+     fixes as tightening the code and put the details only in the
+     advisories, which are still private. 1.3.0 took this route
+     ([#881](https://github.com/citry-dev/citry/pull/881)).
+   - **Through a fast-forward push.** Move `main` to the chain's last commit
+     with a fast-forward, so no merge commit is added. The rulesets block a
+     direct push to `main`, so the maintainer sets **Require checks for
+     main** and **Require pull requests for main** to Disabled, pushes, and
+     sets both back to Active straight away, then checks that their bypass
+     lists still match
+     [Main branch and release permissions](#main-branch-and-release-permissions). No CI runs before `main`
+     moves. 0.7.0 took this route.
 3. Close each advisory's fork pull request. GitHub does not publish an
    advisory while its fork pull request is open, so close these before you
    publish the advisories (step 7).
-4. Wait for the runs that push started on `main` to pass: **Check**,
-   **Python tests**, **Rust tests**, and the example and docs runs that apply.
-   A push to `main` that changes the paths in
+4. Wait for the runs that the merge or push started on `main` to pass:
+   **Check**, **Python tests**, **Rust tests**, and the example and docs runs
+   that apply. A push to `main` that changes the paths in
    [`py--tests.yml`](../.github/workflows/py--tests.yml) runs the Python tests
    on every supported system and Python version, where a pull request runs
-   fewer. Do not merge anything else until the runs finish, because a newer
-   push cancels the older push's Python tests (see
+   fewer, so this wait applies to the pull request route too. Do not merge
+   anything else until the runs finish, because a newer push cancels the
+   older push's Python tests (see
    [Cancelling stale runs and targeted diagnostics](#cancelling-stale-runs-and-targeted-diagnostics)).
 5. Fix any failure with an ordinary pull request, and wait again on the new
    tip of `main`.
@@ -2830,9 +2955,10 @@ Create a branch from current `origin/main`, commit the work there, push it,
 and open a pull request against `main`. The required checks must pass against
 an up-to-date base before the pull request merges, as described in
 [Main branch and release permissions](#main-branch-and-release-permissions).
-Releases start from `main` after the pull request merges. A fix built in a
-private security advisory is the one change a person makes that does not go
-through a pull request, because GitHub cannot merge its pull request (see
+Releases start from `main` after the pull request merges. GitHub cannot merge
+the pull request of a private security advisory's fork, so a fix built there
+reaches `main` through a public pull request of its own or, by exception,
+through a fast-forward push (see
 [Releasing advisory fixes](#releasing-advisory-fixes)).
 
 For audits of older work, the `origin/review` branch and the
@@ -3347,8 +3473,9 @@ filename and SHA-256 match is accepted, and a partial upload whose files all
 match is finished by uploading the rest. Any different or unknown public file
 stops the worker. It turns on skip-existing only when this check found the
 public files with the qualified SHA-256, and the check after the upload proves
-every file again. It never overwrites a GitHub Release asset. Release-critical
-third-party actions are pinned to reviewed commits.
+every file again. It never overwrites a GitHub Release asset. Every
+third-party action under `.github/` is pinned to a full commit SHA (see
+[Pinning GitHub Actions](#pinning-github-actions)).
 
 The permanent browser build tuple lives in
 `packages/py/citry_core/pyodide-build.json`. Its Pyodide and Python versions

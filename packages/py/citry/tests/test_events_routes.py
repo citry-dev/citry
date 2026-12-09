@@ -14,7 +14,7 @@ import json
 import re
 import time
 from decimal import Decimal
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 import pytest
 
@@ -182,7 +182,7 @@ def _token(comp_cls, **state_kwargs):
     )
 
 
-def _request(method="POST", content_type="application/json", headers=(), body=b"", query=None):
+def _request(method="POST", content_type="application/json", headers=(), body=b"", query=None, scheme=""):
     all_headers = list(headers)
     if content_type:
         all_headers.append(("Content-Type", content_type))
@@ -193,6 +193,7 @@ def _request(method="POST", content_type="application/json", headers=(), body=b"
         headers=RouteHeaders(all_headers),
         body=body,
         content_type=content_type,
+        scheme=scheme,
     )
 
 
@@ -543,6 +544,47 @@ class TestCsrfFloor:
         with pytest.raises(EventError):
             enforce_floor(request)
 
+    def test_origin_that_urlsplit_cannot_read_is_a_csrf_failure(self):
+        request = _request(headers=[("X-Citry-Events", "1"), ("Origin", "http://[::1"), ("Host", "[::1")])
+        with pytest.raises(EventError) as excinfo:
+            enforce_floor(request)
+        assert excinfo.value.status == 403
+
+    @pytest.mark.parametrize(
+        ("scheme", "origin", "passes"),
+        [
+            # A page on plain http must not call an app the host serves over https.
+            ("https", "http://good.example", False),
+            ("https", "HTTP://good.example", False),
+            ("https", "https://good.example", True),
+            ("https", "HTTPS://good.example", True),
+            # Behind a proxy that ends TLS the app sees http while the browser
+            # sends an https Origin; the schemes need not match.
+            ("http", "https://good.example", True),
+            ("http", "http://good.example", True),
+            # A RouteRequest built without a scheme is not checked for one.
+            ("", "http://good.example", True),
+            # A hand-built RouteRequest may carry an uppercase scheme.
+            ("HTTPS", "http://good.example", False),
+        ],
+    )
+    def test_origin_scheme_against_the_request_scheme(self, scheme, origin, passes):
+        request = _request(
+            headers=[("X-Citry-Events", "1"), ("Origin", origin), ("Host", "good.example")],
+            scheme=scheme,
+        )
+        if passes:
+            enforce_floor(request)
+        else:
+            with pytest.raises(EventError) as excinfo:
+                enforce_floor(request)
+            assert excinfo.value.message == CSRF_FAILED_MESSAGE
+            assert excinfo.value.status == 403
+
+    def test_https_request_without_an_origin_header_passes(self):
+        # The scheme check reads the Origin header; with none, the other checks decide.
+        enforce_floor(_request(headers=[("X-Citry-Events", "1"), ("Host", "good.example")], scheme="https"))
+
     @pytest.mark.parametrize(
         ("fetch_site", "passes"),
         [("same-origin", True), ("none", True), ("same-site", False), ("cross-site", False)],
@@ -605,6 +647,51 @@ class TestCsrfCheckThroughDispatch:
         # The policy's own message rides, under the csrf_failed code.
         assert error == {"status": 403, "code": "csrf_failed", "message": "Bad token."}
         assert seen["request"] is request
+
+    def test_an_async_policy_fails_at_class_definition(self):
+        # The check treats "the policy did not raise" as a pass, so an async
+        # policy, which only creates a coroutine, would pass every request.
+        async def policy(request):
+            raise EventError("Bad token.", status=403)
+
+        with pytest.raises(ValueError, match=r"@event\(csrf=\.\.\.\) must be a plain \(not async\) function"):
+            event(csrf=policy)
+
+        c = _citry(extensions_defaults={"events": {"_csrf": policy}})
+        with pytest.raises(ValueError, match=r"Events\._csrf must be a plain \(not async\) function"):
+
+            class Locked(Component):
+                citry = c
+                template = """
+                    <div>l</div>
+                """
+
+                class Events:
+                    def go(self):
+                        return None
+
+    def test_a_policy_that_returns_a_coroutine_answers_csrf_failed(self):
+        ran = []
+
+        async def check_token(request):
+            raise EventError("Bad token.", status=403)
+
+        c = _citry()
+
+        class Locked(Component):
+            citry = c
+            template = """
+                <div>l</div>
+            """
+
+            class Events:
+                @event(csrf=lambda request: check_token(request))
+                def go(self):
+                    ran.append("go")
+
+        result = self._dispatch_with(c, Locked, "go", _request(headers=[("X-Citry-Events", "1")]))
+        assert result["results"][0]["error"] == {"status": 403, "code": "csrf_failed", "message": CSRF_FAILED_MESSAGE}
+        assert ran == []
 
     def test_csrf_false_drops_only_the_token_layer(self):
         c = _citry()
@@ -780,6 +867,56 @@ def _event_url(comp_cls, name):
     return f"/citry/ext/events/e/{comp_cls.class_id}/{name}"
 
 
+def _post_redirect(c, comp_cls, target, headers=None):
+    """
+    Form-POST a Redirect target to the mounted app and return the raw status and Location.
+
+    httpx2 builds the follow-up request from Location even with
+    follow_redirects=False, and its URL parser rejects a scheme with no host
+    and no leading "/" (such as "http:next") that browsers accept. Driving
+    the ASGI app directly reads the header exactly as the server wrote it.
+    """
+    messages = []
+    body = urlencode({"to": target}).encode()
+    request_sent = False
+
+    async def receive():
+        # One request body, then a disconnect, as a server sends after the client finishes.
+        nonlocal request_sent
+        if request_sent:
+            return {"type": "http.disconnect"}
+        request_sent = True
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    async def send(message):
+        messages.append(message)
+
+    # The TestClient sends Host "testserver", and the Referer checks compare against it.
+    all_headers = {"host": "testserver", **{name.lower(): value for name, value in (headers or {}).items()}}
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "server": ("testserver", 80),
+        "client": ("testclient", 50000),
+        "path": _event_url(comp_cls, "go"),
+        "raw_path": _event_url(comp_cls, "go").encode(),
+        "root_path": "",
+        "query_string": b"",
+        "headers": [
+            (b"content-type", b"application/x-www-form-urlencoded"),
+            *((name.encode(), value.encode()) for name, value in all_headers.items()),
+        ],
+    }
+    asyncio.run(_mounted(c).app(scope, receive, send))
+    start = next(message for message in messages if message["type"] == "http.response.start")
+    # ASGI header names keep the case the server chose, so compare them lowercased.
+    response_headers = {name.decode("latin-1").lower(): value.decode("latin-1") for name, value in start["headers"]}
+    return start["status"], response_headers.get("location", "")
+
+
 def _post_envelope(client, url, envelope, headers=None, **kwargs):
     """POST an envelope the way the runtime does: vendor media type plus the runtime header."""
     if "/ext/events/e/" in url:
@@ -858,8 +995,8 @@ class TestPerEventRoute:
         # The page that receives this HTML may not have the runtime yet, so the
         # result carries the loader for it, and the loader reports a runtime
         # that fails to load.
-        assert f"s.src = {url};" in action["html"]
-        assert f'console.error("Citry could not load its runtime: " + {url});' in action["html"]
+        assert f"var url = {url}, src = null;" in action["html"]
+        assert 'console.error("Citry could not load its runtime: " + url);' in action["html"]
         assert "/citry/citry.js" not in action["html"]
 
     def test_error_statuses_mirror_onto_http(self):
@@ -1325,6 +1462,228 @@ class TestGetHandlers:
         assert response.status_code == 403
         assert response.json()["results"][0]["error"]["code"] == "invalid_state"
 
+    def test_a_get_with_an_old_token_gets_a_new_one(self, monkeypatch):
+        # The browser sends the token on a GET only to a handler that reads
+        # State, together with its render id, and takes a `state` action back.
+        c = _citry()
+        greeter = _greeter(c)
+        client = _mounted(c)
+        token = _token(greeter, text="stored")
+        monkeypatch.setattr("citry.ext.events.tokens._now", lambda: FIXED_NOW + 12 * 60 * 60)
+        response = client.get(
+            _event_url(greeter, "peek"), params={"_citry_state_token": token, "_citry_caller_render_id": "i1"}
+        )
+        state_action, data_action = response.json()["results"][0]["actions"]
+        assert data_action["value"] == {"text": "stored"}
+        assert state_action["action"] == "state"
+        assert state_action["targetRenderId"] == "i1"
+        assert state_action["stateToken"] != token
+
+    def test_state_declaring_get_reads_the_token_header(self):
+        # Citry's browser code sends the token in a header, so it stays out
+        # of the URL that access logs record.
+        c = _citry()
+        greeter = _greeter(c)
+        client = _mounted(c)
+        token = _token(greeter, text="stored")
+        response = client.get(_event_url(greeter, "peek"), headers={"X-Citry-State-Token": token})
+        assert response.status_code == 200
+        assert response.json()["results"][0]["actions"][0]["value"] == {"text": "stored"}
+
+    def test_the_same_token_in_header_and_query_is_accepted(self):
+        c = _citry()
+        greeter = _greeter(c)
+        client = _mounted(c)
+        token = _token(greeter, text="stored")
+        response = client.get(
+            _event_url(greeter, "peek"),
+            params={"_citry_state_token": token},
+            headers={"X-Citry-State-Token": token},
+        )
+        assert response.status_code == 200
+        assert response.json()["results"][0]["actions"][0]["value"] == {"text": "stored"}
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            pytest.param({"_citry_state_token": "other"}, id="different"),
+            pytest.param([("_citry_state_token", "a"), ("_citry_state_token", "b")], id="repeated"),
+        ],
+    )
+    def test_different_tokens_in_header_and_query_are_refused(self, query):
+        # Choosing one would let whoever wrote the URL pick the State the
+        # call runs with, so the call is refused before any handler runs.
+        c = _citry()
+        greeter = _greeter(c)
+        client = _mounted(c)
+        response = client.get(
+            _event_url(greeter, "peek"), params=query, headers={"X-Citry-State-Token": _token(greeter)}
+        )
+        assert response.status_code == 400
+        error = response.json()["results"][0]["error"]
+        assert error["code"] == "protocol_mismatch"
+        assert "X-Citry-State-Token" in error["message"]
+        # The refusal depends on the header too, so a cache must not reuse it.
+        assert response.headers["vary"] == "X-Citry-Page-Nonce, X-Citry-State-Token"
+
+    def test_an_empty_token_header_falls_back_to_the_query(self):
+        c = _citry()
+        greeter = _greeter(c)
+        client = _mounted(c)
+        token = _token(greeter, text="stored")
+        response = client.get(
+            _event_url(greeter, "peek"),
+            params={"_citry_state_token": token},
+            headers={"X-Citry-State-Token": ""},
+        )
+        assert response.status_code == 200
+        assert response.json()["results"][0]["actions"][0]["value"] == {"text": "stored"}
+
+    def test_a_malformed_token_header_answers_invalid_state(self):
+        c = _citry()
+        greeter = _greeter(c)
+        client = _mounted(c)
+        response = client.get(_event_url(greeter, "peek"), headers={"X-Citry-State-Token": "not-a-token"})
+        assert response.status_code == 403
+        assert response.json()["results"][0]["error"]["code"] == "invalid_state"
+
+    def test_a_repeated_token_header_answers_invalid_state(self):
+        # The host joins a repeated header with commas, which no token reads as.
+        c = _citry()
+        greeter = _greeter(c)
+        client = _mounted(c)
+        token = _token(greeter)
+        response = client.get(
+            _event_url(greeter, "peek"),
+            headers=[("X-Citry-State-Token", token), ("X-Citry-State-Token", token)],
+        )
+        assert response.status_code == 403
+        assert response.json()["results"][0]["error"]["code"] == "invalid_state"
+
+    def test_a_stateless_get_ignores_the_token_header(self):
+        # As with the query parameter, a token on a handler that does not
+        # read State is not part of the call, even a conflicting one.
+        c = _citry()
+        greeter = _greeter(c)
+        client = _mounted(c)
+        response = client.get(
+            _event_url(greeter, "echo"),
+            params={"text": "hi", "_citry_state_token": "a"},
+            headers={"X-Citry-State-Token": "b"},
+        )
+        assert response.status_code == 200
+        assert response.json()["results"][0]["actions"] == [{"action": "data", "value": {"echo": "hi"}}]
+
+    def test_a_get_with_an_old_header_token_gets_a_new_one(self, monkeypatch):
+        c = _citry()
+        greeter = _greeter(c)
+        client = _mounted(c)
+        token = _token(greeter, text="stored")
+        monkeypatch.setattr("citry.ext.events.tokens._now", lambda: FIXED_NOW + 12 * 60 * 60)
+        response = client.get(
+            _event_url(greeter, "peek"),
+            params={"_citry_caller_render_id": "i1"},
+            headers={"X-Citry-State-Token": token},
+        )
+        state_action, data_action = response.json()["results"][0]["actions"]
+        assert data_action["value"] == {"text": "stored"}
+        assert state_action["action"] == "state"
+        assert state_action["targetRenderId"] == "i1"
+        assert state_action["stateToken"] != token
+
+    def test_get_answers_vary_on_the_token_header_and_post_answers_do_not(self):
+        # A cache that keys a GET answer only on its URL must not hand one
+        # visitor's State answer to a call that sent another token.
+        c = _citry()
+        greeter = _greeter(c)
+        client = _mounted(c)
+        response = client.get(_event_url(greeter, "peek"), headers={"X-Citry-State-Token": _token(greeter)})
+        assert response.headers["vary"] == "X-Citry-Page-Nonce, X-Citry-State-Token"
+        # A GET handler that sets its own public cache policy is the case
+        # where a shared cache would otherwise keep the answer.
+        response = client.get(_event_url(greeter, "cached"))
+        assert response.headers["cache-control"] == "public, max-age=60"
+        assert response.headers["vary"] == "X-Citry-Page-Nonce, X-Citry-State-Token"
+        response = client.post(_event_url(greeter, "quiet"), data={"_citry_state_token": _token(greeter)})
+        assert response.headers["vary"] == "X-Citry-Page-Nonce"
+
+    def test_a_handler_cache_policy_turns_private_when_the_token_rides_a_header(self):
+        # The URL does not carry the token, and a CDN that ignores Vary
+        # would share the answer, so only the visitor's own browser may
+        # keep it.
+        c = _citry()
+        greeter = _greeter(c)
+        client = _mounted(c)
+        response = client.get(_event_url(greeter, "cached"), headers={"X-Citry-State-Token": "t"})
+        assert response.headers["cache-control"] == "private, max-age=60"
+        response = client.get(_event_url(greeter, "cached"))
+        assert response.headers["cache-control"] == "public, max-age=60"
+
+    @pytest.mark.parametrize(
+        ("policy", "expected"),
+        [
+            ("public, max-age=60", "private, max-age=60"),
+            ("public, s-maxage=600, max-age=10, must-revalidate", "private, max-age=10, must-revalidate"),
+            # A field-qualified private still lets a shared cache keep the rest.
+            ('private="Set-Cookie", max-age=60', "private, max-age=60"),
+            # A comma inside quotes does not make a bare `private`, and a
+            # `no-cache` that names fields becomes the stricter bare form.
+            ('public, max-age=60, no-cache="X, private, Y"', "private, max-age=60, no-cache"),
+            ("max-age=0, NO-CACHE", "private, max-age=0, no-cache"),
+            ("no-store", "no-store"),
+            ("max-age=60, no-store=1", "no-store"),
+            # Malformed directives are dropped rather than passed on.
+            ("max-age=, immutable=1, public max-age=60", "private"),
+            ("", "private"),
+        ],
+    )
+    def test_a_handler_cache_policy_keeps_only_what_a_browser_cache_follows(self, policy, expected):
+        assert events_routes._private_cache_control(policy) == expected
+
+    def test_a_split_of_a_long_cache_policy_takes_time_in_step_with_its_length(self):
+        # A handler may build the value from request data.
+        started = time.perf_counter()
+        events_routes._private_cache_control("a" * 200_000 + " b, " + '"' * 200_000)
+        assert time.perf_counter() - started < 1.0
+
+    def test_a_cdn_only_cache_policy_is_dropped_when_the_token_rides_a_header(self):
+        response = RouteResponse(
+            content="x",
+            headers=(
+                ("CDN-Cache-Control", "max-age=600"),
+                ("Cloudflare-CDN-Cache-Control", "max-age=600"),
+                ("Surrogate-Control", "max-age=600"),
+                ("Edge-Control", "max-age=600"),
+                ("X-Accel-Expires", "600"),
+            ),
+        )
+        request = RouteRequest(method="GET", path="/", headers=RouteHeaders([("X-Citry-State-Token", "t")]))
+        marked = events_routes._with_cache_marks(response, request)
+        assert {name.lower() for name, _ in marked.headers} == {"vary"}
+
+    def test_a_refused_get_is_kept_out_of_caches(self):
+        # A 405 is cacheable by default, and the refusal may depend on headers.
+        c = _citry()
+        greeter = _greeter(c)
+        client = _mounted(c)
+        response = client.request("PUT", _event_url(greeter, "peek"))
+        assert response.status_code == 405
+        assert response.headers["vary"] == "X-Citry-Page-Nonce"
+        response = client.get(_event_url(greeter, "save"))
+        assert response.status_code == 405
+        assert response.headers["cache-control"] == "no-store"
+        assert response.headers["vary"] == "X-Citry-Page-Nonce, X-Citry-State-Token"
+
+    def test_a_get_without_a_token_gets_no_new_token(self, monkeypatch):
+        # A GET to a handler that does not read State sends no token, so
+        # there is nothing to renew.
+        c = _citry()
+        greeter = _greeter(c)
+        client = _mounted(c)
+        monkeypatch.setattr("citry.ext.events.tokens._now", lambda: FIXED_NOW + 12 * 60 * 60)
+        response = client.get(_event_url(greeter, "echo"), params={"text": "hi", "_citry_caller_render_id": "i1"})
+        assert response.json()["results"][0]["actions"] == [{"action": "data", "value": {"echo": "hi"}}]
+
     def test_browser_get_preserves_protocol_mismatch_and_correlation(self):
         c = _citry()
         greeter = _greeter(c)
@@ -1786,6 +2145,73 @@ class TestImmutableAssetRoutes:
         assert response.headers.get("access-control-allow-origin") is None
 
 
+class TestGuardThatReturnsARefusalOnEveryRoute:
+    """A guard that returns a false value or an exception refuses the call on every route that runs guards."""
+
+    @staticmethod
+    def _locked(c, ran, refusal):
+        def refuse(events):
+            return refusal
+
+        class Locked(Component):
+            citry = c
+            template = """
+                <p>locked</p>
+            """
+
+            class Events:
+                _guard = refuse
+
+                @event(methods=("GET", "POST"))
+                def go(self):
+                    ran.append("go")
+
+        return Locked
+
+    @pytest.mark.parametrize("returned", ["false", "empty-list", "other-exception", "event-error"])
+    @pytest.mark.parametrize("adapter", ["asgi", "wsgi"])
+    @pytest.mark.parametrize("route", ["batch", "per-event", "per-event-get", "form"])
+    def test_refused(self, adapter, route, returned):
+        c = _citry()
+        ran = []
+        # Each refuses with a 403 here, so one set of checks covers them all.
+        refusal = {
+            "false": False,
+            "empty-list": [],
+            # Its text is not for the browser; the standard message answers.
+            "other-exception": PermissionError("secret"),
+            "event-error": EventError("Locked.", status=403),
+        }[returned]
+        locked = self._locked(c, ran, refusal)
+        client = _landing_client(c, adapter)
+        if route == "batch":
+            envelope = {
+                "protocol": "citry-events/1",
+                "requestId": "r1",
+                "calls": [{"componentClassId": locked.class_id, "handlerName": "go", "args": {}}],
+            }
+            response = _post_envelope(client, "/citry/ext/events/call", envelope)
+        elif route == "per-event":
+            response = _post_call(client, locked, "go", {})
+        elif route == "per-event-get":
+            response = client.get(_event_url(locked, "go"), headers=RUNTIME_HEADERS)
+        else:
+            # The no-JavaScript form post: no runtime header, HTML answer.
+            response = client.post(_event_url(locked, "go"), data={"_citry_caller_render_id": "i1"})
+        # The message tells the two apart: a returned error keeps its own.
+        message = "Locked." if returned == "event-error" else "You are not allowed to make this call."
+        if route == "form":
+            assert response.status_code == 403
+            assert message in response.text
+            assert "secret" not in response.text
+        else:
+            error = response.json()["results"][0]["error"]
+            assert error["code"] == "forbidden"
+            assert error["message"] == message
+            assert "secret" not in response.text
+        assert ran == []
+
+
 class TestCompatMode:
     def test_form_post_round_trip_renders_html(self):
         c = _citry()
@@ -1800,6 +2226,41 @@ class TestCompatMode:
         assert ">No JS</p>" in response.text
         assert "citry-vue-" not in response.text
         assert "data-citry-vue-document" not in response.text
+
+    def test_a_form_that_changes_server_stored_state_writes_no_cache_entry(self):
+        # The 303 carries no State token, so a new entry would never be read.
+        c = _citry()
+
+        class Notes(Component):
+            citry = c
+            template = "<div>n</div>"
+
+            class State:
+                count: int = 0
+                _storage = "server"
+
+            class Events:
+                def bump(self, state):
+                    state.count += 1
+                    return actions.Redirect("/done")
+
+        token = mint_state_token(
+            Notes.State(),
+            class_id=Notes.class_id,
+            secret=SIGNING_KEY,
+            max_age=None,
+            max_bytes=None,
+            storage="server",
+            cache=c.cache,
+        )
+        entries = dict(c.cache._state)
+        response = _mounted(c).post(
+            _event_url(Notes, "bump"),
+            data={"_citry_state_token": token, "_citry_caller_render_id": "i1"},
+            follow_redirects=False,
+        )
+        assert response.status_code == 303
+        assert dict(c.cache._state) == entries
 
     def test_redirect_becomes_a_303(self):
         c = _citry()
@@ -1827,19 +2288,121 @@ class TestCompatMode:
             ("//cdn.example/x", "//cdn.example/x"),
             ("/\\cdn.example/x", "/\\cdn.example/x"),
             ("https://other.example/", "https://other.example/"),
+            # The page's own scheme with no "/" or "\" after the colon is
+            # relative too: location.assign("http:next") on this http page
+            # goes to "next" beside it.
+            ("http:next", "http://testserver/shop/next"),
+            ("HTTP:next", "http://testserver/shop/next"),
+            ("http:?page=2", "http://testserver/shop/list?page=2"),
+            ("http:#top", "http://testserver/shop/list?x=1#top"),
+            ("http:", "http://testserver/shop/list?x=1"),
+            # One "/" or "\" after the scheme starts a path from the root,
+            # two start a host, and the other scheme names a host either
+            # way, so none of these depends on the page.
+            ("http:/abs", "http:/abs"),
+            ("http:\\abs", "http:\\abs"),
+            ("http:\\\\cdn.example/x", "http:\\\\cdn.example/x"),
+            ("https:cdn.example/x", "https:cdn.example/x"),
         ],
     )
     def test_redirect_resolves_a_relative_url_against_the_referer(self, target, expected):
         c = _citry()
         jumper = _jumper(c)
-        response = _mounted(c).post(
-            _event_url(jumper, "go"),
-            data={"to": target},
-            headers={"Referer": "http://testserver/shop/list?x=1"},
-            follow_redirects=False,
-        )
-        assert response.status_code == 303
-        assert response.headers["location"] == expected
+        status, location = _post_redirect(c, jumper, target, headers={"Referer": "http://testserver/shop/list?x=1"})
+        assert status == 303
+        assert location == expected
+
+    @pytest.mark.parametrize(
+        ("target", "expected"),
+        [
+            ("https:next", "https://testserver/shop/next"),
+            # On an https page "http:next" names the host "next".
+            ("http:next", "http:next"),
+        ],
+    )
+    def test_scheme_relative_url_follows_the_referer_scheme(self, target, expected):
+        c = _citry()
+        jumper = _jumper(c)
+        _status, location = _post_redirect(c, jumper, target, headers={"Referer": "https://testserver/shop/list"})
+        assert location == expected
+
+    @pytest.mark.parametrize(
+        ("host", "referer", "expected"),
+        [
+            # A Referer with no path is a page at the site root.
+            ("testserver", "http://testserver", "http://testserver/next"),
+            ("testserver:8080", "http://testserver:8080/shop/list", "http://testserver:8080/shop/next"),
+        ],
+    )
+    def test_scheme_relative_url_resolves_against_any_same_host_referer(self, host, referer, expected):
+        c = _citry()
+        jumper = _jumper(c)
+        _status, location = _post_redirect(c, jumper, "http:next", headers={"Host": host, "Referer": referer})
+        assert location == expected
+
+    def test_scheme_relative_url_without_a_referer_passes_through_and_warns(self, caplog, monkeypatch):
+        # Without a Referer the browser reads "http:next" against the handler
+        # URL, the same mistake a plain relative URL makes, so it warns too.
+        monkeypatch.setattr(events_routes, "_WARNED_REDIRECTS", set())
+        c = _citry()
+        jumper = _jumper(c)
+        with caplog.at_level("WARNING", logger="citry"):
+            _status, location = _post_redirect(c, jumper, "http:next")
+        assert location == "http:next"
+        warnings = [r.getMessage() for r in caplog.records if r.name == "citry" and r.levelname == "WARNING"]
+        assert len(warnings) == 1
+        assert "actions.Redirect('http:next') is a relative URL" in warnings[0]
+
+    @pytest.mark.parametrize(
+        ("target", "expected"),
+        [
+            # Most URLs below are ones that browsers, urllib.parse and other
+            # URL parsers can read with different hosts: a backslash in or
+            # after the authority, credentials, a scheme without "//", percent
+            # escapes or full-width characters in place of "/" and "\". The
+            # server judges no host, so each Location keeps the URL the app
+            # returned (non-ASCII characters percent-encoded), or resolves it
+            # against the page when the browser would read it as relative.
+            # The expected values were checked with Node's URL class, which
+            # follows the browsers' URL standard: each Location, read against
+            # the handler URL, reaches the same address as location.assign()
+            # on the page.
+            ("http://cdn.example\\@testserver/x", "http://cdn.example\\@testserver/x"),
+            ("http://testserver\\@cdn.example/x", "http://testserver\\@cdn.example/x"),
+            ("http://cdn.example\\@testserver", "http://cdn.example\\@testserver"),
+            ("http://testserver\\.cdn.example/x", "http://testserver\\.cdn.example/x"),
+            ("http:/\\cdn.example/x", "http:/\\cdn.example/x"),
+            ("http:\\/cdn.example/x", "http:\\/cdn.example/x"),
+            ("https:\\\\cdn.example/x", "https:\\\\cdn.example/x"),
+            ("\\\\cdn.example/x", "\\\\cdn.example/x"),
+            ("\\/cdn.example/x", "\\/cdn.example/x"),
+            ("/\\/cdn.example/x", "/\\/cdn.example/x"),
+            (" //cdn.example/x", "//cdn.example/x"),
+            ("  /\\cdn.example/x", "/\\cdn.example/x"),
+            ("/%5ccdn.example/x", "/%5ccdn.example/x"),
+            ("%5c%5ccdn.example/x", "http://testserver/shop/%5c%5ccdn.example/x"),
+            ("/%5C%5Ccdn.example/x", "/%5C%5Ccdn.example/x"),
+            ("http://cdn.example%5c@testserver/x", "http://cdn.example%5c@testserver/x"),
+            ("http://testserver%5c@cdn.example/x", "http://testserver%5c@cdn.example/x"),
+            ("\uff3c\uff3ccdn.example/x", "http://testserver/shop/%EF%BC%BC%EF%BC%BCcdn.example/x"),
+            ("/\uff3ccdn.example/x", "/%EF%BC%BCcdn.example/x"),
+            ("http:\uff0f\uff0fcdn.example/x", "http://testserver/shop/%EF%BC%8F%EF%BC%8Fcdn.example/x"),
+            ("http://cdn.example\uff3c@testserver/x", "http://cdn.example%EF%BC%BC@testserver/x"),
+            ("http://testserver\uff0f@cdn.example/x", "http://testserver%EF%BC%8F@cdn.example/x"),
+            ("http://\uff43\uff44\uff4e.example/x", "http://%EF%BD%83%EF%BD%84%EF%BD%8E.example/x"),
+            ("http://testserver@cdn.example/x", "http://testserver@cdn.example/x"),
+            ("http://cdn.example#@testserver/x", "http://cdn.example#@testserver/x"),
+            ("http://cdn.example?@testserver/x", "http://cdn.example?@testserver/x"),
+            ("HTTP://cdn.example/x", "HTTP://cdn.example/x"),
+            ("https://user:pw@cdn.example/x", "https://user:pw@cdn.example/x"),
+        ],
+    )
+    def test_redirect_keeps_urls_that_parsers_read_differently(self, target, expected):
+        c = _citry()
+        jumper = _jumper(c)
+        status, location = _post_redirect(c, jumper, target, headers={"Referer": "http://testserver/shop/list"})
+        assert status == 303
+        assert location == expected
 
     @pytest.mark.parametrize(
         ("page", "target", "expected"),
@@ -2251,6 +2814,88 @@ class TestRouteResponseEscape:
         response = client.post("/citry/ext/events/call", json=envelope, headers=RUNTIME_HEADERS)
         assert response.status_code == 200
         assert response.json()["results"][0]["error"]["code"] == "handler_error"
+
+
+class TestPageNonceHeader:
+    """An answer to a call that sends ``X-Citry-Page-Nonce`` carries that nonce and is never stored."""
+
+    def _save(self, client, greeter, headers=None):
+        return _post_call(
+            client,
+            greeter,
+            "save",
+            {"callerRenderId": "i1", "args": {"text": "Hi"}, "stateToken": _token(greeter), "sendSequence": 2},
+            headers=headers,
+        )
+
+    def test_a_render_carries_the_nonce_the_call_sent(self):
+        c = _citry()
+        greeter = _greeter(c)
+        response = self._save(_mounted(c), greeter, {"X-Citry-Page-Nonce": "dGFiLW9uZQ"})
+        [action] = response.json()["results"][0]["actions"]
+        assert 'data-citry-vue-fragment nonce="dGFiLW9uZQ"' in action["html"]
+        # The answer depends on one tab's nonce, so no cache keeps it for another visitor.
+        assert response.headers["cache-control"] == "no-store"
+        assert response.headers["vary"] == "X-Citry-Page-Nonce"
+
+    def test_two_tabs_each_get_their_own_nonce(self):
+        c = _citry()
+        greeter = _greeter(c)
+        client = _mounted(c)
+        for nonce in ("dGFiLW9uZQ", "dGFiLXR3bw"):
+            [action] = self._save(client, greeter, {"X-Citry-Page-Nonce": nonce}).json()["results"][0]["actions"]
+            assert f'data-citry-vue-fragment nonce="{nonce}"' in action["html"]
+
+    def test_the_apps_nonce_function_wins_over_the_header(self):
+        c = _citry(extensions_defaults={"events": {"_csp_nonce": lambda _request: "ZnJvbS1hcHA"}})
+        greeter = _greeter(c)
+        response = self._save(_mounted(c), greeter, {"X-Citry-Page-Nonce": "ZnJvbS1oZWFkZXI"})
+        [action] = response.json()["results"][0]["actions"]
+        assert 'nonce="ZnJvbS1hcHA"' in action["html"]
+        assert "ZnJvbS1oZWFkZXI" not in action["html"]
+
+    def test_a_header_of_another_shape_is_ignored_but_still_marks_the_answer(self):
+        c = _citry()
+        greeter = _greeter(c)
+        response = self._save(_mounted(c), greeter, {"X-Citry-Page-Nonce": '"><script>alert(1)</script>'})
+        [action] = response.json()["results"][0]["actions"]
+        assert "nonce=" not in action["html"]
+        assert response.headers["vary"] == "X-Citry-Page-Nonce"
+
+    def test_a_call_without_the_header_varies_on_it_but_may_be_stored(self):
+        c = _citry()
+        greeter = _greeter(c)
+        response = self._save(_mounted(c), greeter)
+        [action] = response.json()["results"][0]["actions"]
+        assert "nonce=" not in action["html"]
+        # A cache must not give this answer, made without a nonce, to a call that sends one.
+        assert response.headers["vary"] == "X-Citry-Page-Nonce"
+        assert "cache-control" not in response.headers
+
+    def test_an_escape_hatch_response_keeps_its_cache_policy_and_extends_its_vary(self):
+        c = _citry()
+
+        class Exporter(Component):
+            citry = c
+            template = "<p>x</p>"
+
+            class Events:
+                @event(bundle=False)
+                def export(self):
+                    return RouteResponse(
+                        content="x",
+                        headers=(("Cache-Control", "private, max-age=60"), ("Vary", "Accept-Language")),
+                    )
+
+        client = _mounted(c)
+        response = _post_envelope(
+            client,
+            _event_url(Exporter, "export"),
+            {"protocol": "citry-events/1", "requestId": "r1", "calls": [{"args": {}}]},
+            headers={"X-Citry-Page-Nonce": "dGFiLW9uZQ"},
+        )
+        assert response.headers["cache-control"] == "private, max-age=60"
+        assert response.headers["vary"] == "Accept-Language, X-Citry-Page-Nonce"
 
 
 class TestDownloadResponse:
@@ -2823,3 +3468,80 @@ class TestCsrfFieldNames:
 
                     def go(self):
                         return None
+
+
+class TestGuardsBeforeDataCheckOverHttp:
+    """
+    Every route runs the guards before it checks the call's data.
+
+    A refused caller with invalid data gets the guard's 403, and an allowed
+    caller with invalid data still gets 422 (design 3.6).
+    """
+
+    def _vault(self, c, runs):
+        class OpenIn:
+            who: str
+            n: int
+
+        class Vault(Component):
+            citry = c
+            template = "<div>v</div>"
+
+            class Events:
+                def _context(self):
+                    runs.append("context")
+
+                def _guard(self):
+                    runs.append("guard")
+                    if self.event.args.get("who") == "intruder":
+                        raise EventError("Not allowed.", status=403)
+
+                def open(self, data: OpenIn):
+                    return {"n": data.n}
+
+                @event(methods=("GET",))
+                def peek(self, data: OpenIn):
+                    return {"n": data.n}
+
+        return Vault
+
+    @staticmethod
+    def _status(client, vault, route, args):
+        """Send one call on `route` and return the status that call got."""
+        if route == "per-event":
+            return _post_call(client, vault, "open", {"args": args}).status_code
+        if route == "batch":
+            # The batch route answers 200 and gives each call its own status.
+            call = {"componentClassId": vault.class_id, "handlerName": "open", "args": args}
+            envelope = {"protocol": "citry-events/1", "requestId": "r1", "calls": [call]}
+            [item] = _post_envelope(client, "/citry/ext/events/call", envelope).json()["results"]
+            return item["error"]["status"] if "error" in item else 200
+        # A form post and a GET query send every value as text.
+        text_args = {key: str(value) for key, value in args.items()}
+        if route == "no-js form":
+            return client.post(_event_url(vault, "open"), data=text_args).status_code
+        return client.get(_event_url(vault, "peek"), params=text_args).status_code
+
+    @pytest.mark.parametrize("route", ["per-event", "batch", "no-js form", "get"])
+    def test_a_refused_caller_with_invalid_data_gets_403(self, route):
+        c = _citry()
+        runs: list[str] = []
+        vault = self._vault(c, runs)
+        assert self._status(_mounted(c), vault, route, {"who": "intruder", "n": "x"}) == 403
+        assert runs == ["context", "guard"]
+
+    @pytest.mark.parametrize("route", ["per-event", "batch", "no-js form", "get"])
+    def test_an_allowed_caller_with_invalid_data_gets_422(self, route):
+        c = _citry()
+        runs: list[str] = []
+        vault = self._vault(c, runs)
+        assert self._status(_mounted(c), vault, route, {"who": "ada", "n": "x"}) == 422
+        assert runs == ["context", "guard"]
+
+    @pytest.mark.parametrize("route", ["per-event", "batch", "no-js form", "get"])
+    def test_an_allowed_caller_with_valid_data_runs_the_guard_once(self, route):
+        c = _citry()
+        runs: list[str] = []
+        vault = self._vault(c, runs)
+        assert self._status(_mounted(c), vault, route, {"who": "ada", "n": 2}) == 200
+        assert runs == ["context", "guard"]

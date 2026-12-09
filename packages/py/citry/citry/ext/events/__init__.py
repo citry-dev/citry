@@ -44,11 +44,12 @@ The optional typed base for ``Events`` classes is exported at the root as
 
 from citry.ext.events import actions
 from citry.ext.events.csrf import X_CITRY_EVENTS_HEADER
-from citry.ext.events.dispatcher import CallEvent, EventRequest, EventsDispatcher, TransportContext
+from citry.ext.events.dispatcher import CallEvent, EventRequest, EventsDispatcher, RenderInputs, TransportContext
 from citry.ext.events.errors import EventError
 from citry.ext.events.extension import EventsExtension
 from citry.ext.events.files import UploadedFile
 from citry.ext.events.handlers import event
+from citry.ext.events.local_urls import is_local_url, local_url_or
 from citry.ext.events.routes import get_event_url
 from citry.ext.events.view_events import ViewEvents
 
@@ -59,10 +60,13 @@ __all__ = [
     "EventRequest",
     "EventsDispatcher",
     "EventsExtension",
+    "RenderInputs",
     "TransportContext",
     "UploadedFile",
     "ViewEvents",
     "actions",
     "event",
     "get_event_url",
+    "is_local_url",
+    "local_url_or",
 ]

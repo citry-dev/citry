@@ -11,20 +11,24 @@ from functools import cache
 from html import escape
 from pathlib import Path
 from secrets import token_hex
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urlsplit
 
 from citry import _output_policy
+from citry._caller_warnings import warn_at_caller
+from citry._csp_validation import _CspRenderValidator
 from citry._owned_resource import OWNED_ASSET_CROSSORIGIN
 from citry._vue import native_render as _native_render
 from citry._vue.capture import PreparedElementOpen
 from citry._vue.document import typed_document_shell
 from citry.attrs import format_attrs
-from citry.citry_render import CitryRender, SimpleVueRecord, simple_vue_called_components
+from citry.citry_render import _HYDRATING_DEPS_POSITIONS, CitryRender, SimpleVueRecord, simple_vue_called_components
 from citry.ext.dependencies.extension import DependenciesExtension
 from citry.ext.dependencies.scripts import has_component_asset
 from citry.ext.dependencies.types import DependencyRecord, Script, Style
 from citry.util import deep_json
+from citry.util._markup_tree import MarkupTreeParser, Namespace, OpenElement
+from citry.util._tag_scan import scan_document_tags
 from citry.util.html import LongReferenceSafeParser, script_json
 from citry.util.id import validate_render_id
 from citry_core import _rust
@@ -65,24 +69,6 @@ def _dev_checks_source() -> str:
 # replace class attributes. The hydration fast path admits no custom hook.
 _BUILTIN_DEPENDENCIES_ON_SERIALIZE = DependenciesExtension.on_serialize
 _BUILTIN_DEPENDENCIES_INTERNAL_ON_SERIALIZE = DependenciesExtension._on_serialize_internal
-_VOID_HTML_TAGS = frozenset(
-    {
-        "area",
-        "base",
-        "br",
-        "col",
-        "embed",
-        "hr",
-        "img",
-        "input",
-        "link",
-        "meta",
-        "param",
-        "source",
-        "track",
-        "wbr",
-    }
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -229,6 +215,10 @@ def _manifest_script_preloads(manifest: dict[str, object]) -> tuple[_ScriptPrelo
 
 
 def _render_script_preloads(preloads: tuple[_ScriptPreload, ...], nonce: str | None) -> str:
+    return "".join(_render_script_preload_tags(preloads, nonce))
+
+
+def _render_script_preload_tags(preloads: tuple[_ScriptPreload, ...], nonce: str | None) -> list[str]:
     rendered: list[str] = []
     seen: set[tuple[object, ...]] = set()
     for preload in preloads:
@@ -246,7 +236,7 @@ def _render_script_preloads(preloads: tuple[_ScriptPreload, ...], nonce: str | N
             attrs["nonce"] = nonce
         attrs_text = str(format_attrs(attrs))
         rendered.append(f"<link {attrs_text}/>")
-    return "".join(rendered)
+    return rendered
 
 
 def _insert_script_preloads(html: str, content: str) -> str:
@@ -269,6 +259,13 @@ def _insert_script_preloads(html: str, content: str) -> str:
         return html
     start, end = locator.head_starts[0], locator.head_ends[0]
     if end < start:
+        return html
+    # HTMLParser reads some markup differently from a browser (it reads
+    # <script> as script text even inside SVG), so the hints go in only at
+    # the </head> that scan_document_tags also finds; elsewhere they could
+    # land inside an attribute value.
+    head_ends = scan_document_tags(html, first_head_end_only=True).head_ends
+    if not head_ends or head_ends[0] != end:
         return html
     return html[:end] + content + html[end:]
 
@@ -509,46 +506,73 @@ def _exact_builtin_dependencies_hook(citry: Any) -> tuple[object, object, object
     return extension, on_serialize, internal
 
 
-class _HostValidator(LongReferenceSafeParser):
+class _HostValidator(MarkupTreeParser[bool]):
+    """
+    Check that a page holds the Vue mount host once, in the shape Citry wrote it.
+
+    The mount host is the ``<div id="...">`` that Vue mounts the app into.
+    An extension's ``on_serialize`` hook may rewrite the page, so after the
+    hooks run, this parser reads the page and records how many elements
+    carry the host id, whether the host has exactly the shape Citry wrote,
+    whether it holds any content, and whether it is still open at the end.
+    It opens and closes elements where a browser does, so an end tag that a
+    browser ignores, such as ``</link>``, does not end the host early. Like
+    the parser, it does not model the elements a browser moves: when the
+    host sits inside a formatting element such as ``<b>`` and that
+    element's end tag comes inside the host, the browser puts a copy of the
+    formatting element into the host, which this check does not see.
+    """
+
     def __init__(self, host_id: str) -> None:
+        # Text stays undecoded so that a reference such as ``&#1;``, which
+        # ``html.unescape`` turns into nothing, still counts as content.
         super().__init__(convert_charrefs=False)
         self.host_id = host_id
         self.count = 0
-        self.depth = 0
         self.empty = True
         self.valid_attrs = True
+        # Whether the host element is open in the tree the browser builds.
+        self._host_open = False
 
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+    @property
+    def depth(self) -> int:
+        """Return 1 while the host is still open, so a host without its end tag fails the check."""
+        return 1 if self._host_open else 0
+
+    def open_element(self, tag: str, attrs: list[tuple[str, str | None]], namespace: Namespace) -> bool:
         if any(name == "id" and value == self.host_id for name, value in attrs):
             self.count += 1
-            if tag != "div" or attrs != [("id", self.host_id)] or self.depth:
+            # Citry writes the host as ``<div id="...">`` with an end tag. A
+            # second host inside the first, any other attribute, and
+            # ``<div id="..."/>`` all differ from what Citry wrote.
+            starttag = self.get_starttag_text() or ""
+            if (
+                tag != "div"
+                or namespace != "html"
+                or attrs != [("id", self.host_id)]
+                or self._host_open
+                or starttag.endswith("/>")
+            ):
                 self.valid_attrs = False
-            else:
-                self.depth = 1
-            return
-        if self.depth:
+                return False
+            self._host_open = True
+            return True
+        if self._host_open:
             self.empty = False
-            if tag.lower() not in _VOID_HTML_TAGS:
-                self.depth += 1
+        return False
 
-    def handle_startendtag(self, _tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if any(name == "id" and value == self.host_id for name, value in attrs):
-            self.count += 1
-            self.valid_attrs = False
-        elif self.depth:
-            self.empty = False
-
-    def handle_endtag(self, _tag: str) -> None:
-        if self.depth:
-            self.depth -= 1
+    def close_element(self, element: OpenElement[bool]) -> None:
+        if element.value:
+            self._host_open = False
 
     def handle_data(self, data: str) -> None:
-        if self.depth and data:
+        if self._host_open and data:
             self.empty = False
 
-    # An entity, a character reference, and a comment each count as content for the
-    # emptiness test, and the parser hands each of them a different string (a name
-    # rather than text), so they delegate rather than alias: only presence matters.
+    # An entity, a character reference, and a comment each count as content
+    # for the emptiness test, and the parser hands each of them a different
+    # string (a name rather than text), so they delegate rather than alias:
+    # only presence matters.
     def handle_entityref(self, name: str) -> None:
         self.handle_data(name)
 
@@ -587,6 +611,15 @@ class VueSerializationPlan:
     _allow_structural_host_validation: bool = False
     # The host carries Citry's ordinary server HTML for Vue to replace.
     _server_html: bool = False
+    # For deps_position="separate": the ids of the scripts in `scripts` that
+    # belong to this app alone (its data block and start script). Every other
+    # script here is Citry's own code that each app on the page shares: the
+    # runtime, plugin scripts, the development check, and, without mounted
+    # routes, the inline component code the runtime loads.
+    _app_script_ids: frozenset[int] = frozenset()
+
+    def _script_asset_group(self, script: object) -> Literal["runtime", "app"]:
+        return "app" if id(script) in self._app_script_ids else "runtime"
 
     def _has_exact_owned_host(self, hooked_html: str) -> bool:
         hooks = self._hydration_hooks
@@ -691,20 +724,49 @@ class VueSerializationPlan:
         if self.javascript_policy is not None:
             scripts = self.javascript_policy.process_dependencies(scripts, position="Vue bootstrap")
             styles = self.javascript_policy.process_dependencies(styles, position="Vue extension stylesheet")
-        rendered_styles = "".join(
-            str(item.render()) if self.script_security is None else self.script_security.render_style(item)
-            for item in styles
-        )
-        rendered = "".join(
-            str(item.render()) if self.script_security is None else self.script_security.render(item)
-            for item in scripts
-        )
         # Keep the same default placement contract as the ordinary dependency
         # emitter.  Appending the assets after a complete document produces
         # technically invalid HTML and can make the browser execute the
         # bootstrap only after it has closed ``</html>``.  The helper also
         # preserves the established prepend/append fallback for fragments.
-        from citry.ext.dependencies.emission import _insert_default  # noqa: PLC0415
+        from citry.ext.dependencies.emission import (  # noqa: PLC0415
+            _insert_default,
+            _style_asset_group,
+            mark_separate_asset,
+            separate_assets_token,
+        )
+
+        token = separate_assets_token(self.render_context)
+        if token is None:
+            rendered_styles = "".join(
+                str(item.render()) if self.script_security is None else self.script_security.render_style(item)
+                for item in styles
+            )
+            rendered = "".join(
+                str(item.render()) if self.script_security is None else self.script_security.render(item)
+                for item in scripts
+            )
+        else:
+            # Each tag is wrapped with its group so serialize can hand it
+            # back apart from the HTML once the security checks have run.
+            rendered_styles = "".join(
+                mark_separate_asset(
+                    token,
+                    _style_asset_group(item),
+                    "css",
+                    str(item.render()) if self.script_security is None else self.script_security.render_style(item),
+                )
+                for item in styles
+            )
+            rendered = "".join(
+                mark_separate_asset(
+                    token,
+                    self._script_asset_group(item),
+                    "js",
+                    str(item.render()) if self.script_security is None else self.script_security.render(item),
+                )
+                for item in scripts
+            )
 
         if rendered_styles:
             hooked_html = _insert_default(hooked_html, rendered_styles, kind="css")
@@ -757,11 +819,19 @@ class VueSerializationPlan:
             ):
                 runtime_preloads = (_ScriptPreload(hint_url, integrity, tuple(runtime_attrs.items())),)
             candidates = (*runtime_preloads, *self.initial_script_preloads)
-            preload_html = _render_script_preloads(
-                candidates,
-                None if self.script_security is None else self.script_security.csp_nonce,
-            )
-            hooked_html = _insert_script_preloads(hooked_html, preload_html)
+            preload_nonce = None if self.script_security is None else self.script_security.csp_nonce
+            if token is None:
+                hooked_html = _insert_script_preloads(hooked_html, _render_script_preloads(candidates, preload_nonce))
+            else:
+                # The page that receives the separate tags writes its own
+                # <head>, so the hints go with the runtime even when this
+                # render has no head to put them in.
+                preload_html = "".join(
+                    mark_separate_asset(token, "runtime", "css", tag)
+                    for tag in _render_script_preload_tags(candidates, preload_nonce)
+                )
+                if preload_html:
+                    hooked_html = _insert_default(hooked_html, preload_html, kind="css")
         return hooked_html
 
 
@@ -888,9 +958,8 @@ def _record_component_has_js(record: DependencyRecord, render: CitryRender) -> b
     return has_component_asset("js", component_class)
 
 
-def analyze_vue_serialization(render: CitryRender) -> VueSerializationAnalysis:
-    """Inspect selected typed metadata without invoking Assembly or the native compiler."""
-    renders = _selected_renders(render)
+def _selected_render_ids(renders: list[CitryRender]) -> frozenset[str]:
+    """Return the render ids of the components that become occurrences of the selected tree."""
     selected_ids = frozenset(
         current.frame.render_id
         for current in renders
@@ -906,6 +975,28 @@ def analyze_vue_serialization(render: CitryRender) -> VueSerializationAnalysis:
     }
     if called_ids:
         selected_ids |= called_ids
+    return selected_ids
+
+
+def has_selected_event_instances(render: CitryRender) -> bool:
+    """
+    Whether an Events instance recorded for this render belongs to its selected tree.
+
+    Preparation writes an occurrence's ``eventContext`` for exactly these
+    records, so this answers the same question without building the manifest.
+    """
+    event_records = cast("dict[EventInstanceEntry, object]", render.context.extra.get("events", {}))
+    # Most renders have no Events component, so they skip the tree walk.
+    if not event_records:
+        return False
+    selected_ids = _selected_render_ids(_selected_renders(render))
+    return any(record.render_id in selected_ids for record in event_records)
+
+
+def analyze_vue_serialization(render: CitryRender) -> VueSerializationAnalysis:
+    """Inspect selected typed metadata without invoking Assembly or the native compiler."""
+    renders = _selected_renders(render)
+    selected_ids = _selected_render_ids(renders)
     requirements: set[str] = set()
     active_policy: set[str] = set()
     if any(current.frame.is_component_root and current.context.js_data for current in renders):
@@ -1051,9 +1142,25 @@ def _server_contents_pass_policies(
         return False
     if security_csp == "off":
         return True
-    # This call only answers yes or no and reports nothing. The page's own CSP
-    # validator reports any finding when it checks the served page.
-    return _output_policy.server_copy_passes_csp(contents, security_csp)
+    if _output_policy.server_copy_passes_csp(contents, security_csp):
+        return True
+    # The page's own CSP check reads the page with the empty host, so it finds
+    # nothing in this copy. Say here what made Citry leave the host empty, in
+    # both modes: an empty host is not a failed render, so even "strict" only
+    # warns.
+    explain = _CspRenderValidator("warn")
+    explain.validate_settled_html(contents, marker_prefix=None, trusted_tag_starts=frozenset(), component_classes={})
+    # Positions would count bytes in this copy, not in the served page, so
+    # each line keeps only what was found.
+    details = "\n".join(dict.fromkeys(f"- {finding.detail}" for finding in explain._findings))
+    warn_at_caller(
+        "Citry sent this page's Vue host empty, without its server HTML, because that HTML "
+        "would break the security_csp rules, so readers without JavaScript and search engines "
+        "see an empty element. Remove what is listed from the component's output to send the "
+        f"server HTML. What the check found:\n{details}",
+        RuntimeWarning,
+    )
+    return False
 
 
 def _server_host_contents(full_html: str, placeholders: Mapping[str, str]) -> str | None:
@@ -1100,6 +1207,21 @@ def _loads_own_json(text: str) -> object:
         # The standard decoder stops at a nesting limit (Python's own on
         # 3.11) that a page's prepared data can pass.
         return deep_json.loads(text)
+
+
+def _csrf_names(events_defaults: Mapping[str, Any]) -> dict[str, str | None]:
+    """
+    Return the CSRF names the app set in ``extensions_defaults["events"]``, keyed as the runtime reads them.
+
+    ``_csrf_cookie`` may be ``None``, which tells the runtime not to read a
+    cookie at all. The values were checked when the engine started.
+    """
+    names: dict[str, str | None] = {}
+    if "_csrf_cookie" in events_defaults:
+        names["cookie"] = events_defaults["_csrf_cookie"]
+    if "_csrf_header" in events_defaults:
+        names["header"] = events_defaults["_csrf_header"]
+    return names
 
 
 def _script_json(value: object) -> str:
@@ -1253,7 +1375,7 @@ def prepare_vue_serialization(
     if (
         hydration_candidate
         and ctx.deps_strategy == "document"
-        and ctx.deps_position == "smart"
+        and ctx.deps_position in _HYDRATING_DEPS_POSITIONS
         and _security_csp == "off"
         and security_javascript == "allow"
         and script_security is None
@@ -1315,6 +1437,13 @@ def prepare_vue_serialization(
     if mounted:
         configuration["endpoint"] = ctx.citry.build_url("ext/events/call")
         configuration["eventBaseUrl"] = ctx.citry.build_url("ext/events/e/")
+        # The host's CSRF cookie and header names, when the app set them, so
+        # the runtime sends the token the host checks without a script of the
+        # host's own. Only the names the app set are written: a page on the
+        # defaults keeps its bytes, and the runtime fills in the rest.
+        csrf_names = _csrf_names(ctx.citry.settings.extensions_defaults.get("events", {}))
+        if csrf_names:
+            configuration["csrfNames"] = csrf_names
     serialized = _script_json(configuration)
     manifest_slot = json.dumps(_MANIFEST_SLOT)
     if serialized.count(manifest_slot) != 1:
@@ -1324,13 +1453,14 @@ def prepare_vue_serialization(
     # The runtime is the Dependencies extension's file at its hashed URL, so
     # the browser stores one copy whichever extension links it.
     runtime_resource = _runtime_resource(ctx.citry)
+    plugin_scripts = [cast("Any", plugin).script for plugin in browser_plugins.values()]
     if mounted:
         runtime = Script(kind="core", url=runtime_resource.url)
         runtime._owned_resource = runtime_resource
         scripts.append(runtime)
         # The runtime adds the manifest's scripts only once the app starts, so plugin scripts
         # written here run before every component script.
-        scripts.extend(cast("Any", plugin).script for plugin in browser_plugins.values())
+        scripts.extend(plugin_scripts)
     else:
         scripts.append(Script(kind="core", content=_runtime_js()))
         for digest in dict.fromkeys(item["sha256"] for item in manifest["definitions"]):
@@ -1340,7 +1470,7 @@ def prepare_vue_serialization(
             scripts.append(Script(kind="core", content=bundle.decode()))
         # Browser plugin scripts run after Citry's runtime and the definition bundles and before
         # the manifest's scripts, which is where they fall on a mounted page too.
-        scripts.extend(cast("Any", plugin).script for plugin in browser_plugins.values())
+        scripts.extend(plugin_scripts)
         from citry._vue.events import style_asset  # noqa: PLC0415
 
         # Standalone HTML has no asset routes. Materialize every prepared
@@ -1491,7 +1621,7 @@ def prepare_vue_serialization(
     allow_structural_host_validation = (
         hydration_html is not None
         and ctx.deps_strategy == "document"
-        and ctx.deps_position == "smart"
+        and ctx.deps_position in _HYDRATING_DEPS_POSITIONS
         and _security_csp == "off"
         and script_security is None
         and javascript_policy is None
@@ -1517,4 +1647,5 @@ def prepare_vue_serialization(
             ((configuration_block, serialized), (start_script, cast("str", start_script.content))) if hydrate else None
         ),
         _allow_structural_host_validation=allow_structural_host_validation,
+        _app_script_ids=frozenset((id(configuration_block), id(start_script))),
     )

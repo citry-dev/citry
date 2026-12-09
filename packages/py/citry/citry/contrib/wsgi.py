@@ -37,6 +37,7 @@ from citry.util.routing import (
     body_read_limit,
     check_route_table,
     match_path_below_mount,
+    route_allowed_methods,
     route_allows_method,
     sent_content_type,
     sent_headers,
@@ -121,6 +122,10 @@ def _build_request(environ: dict[str, Any], method: str, body_limit: int | None)
         body=body,
         content_type=headers.get("content-type", ""),
         native=environ,
+        # PEP 3333 requires the server to set it; a proxy-aware middleware
+        # such as Werkzeug's ProxyFix(x_proto=1) rewrites it from the proxy's
+        # X-Forwarded-Proto header.
+        scheme=str(environ.get("wsgi.url_scheme", "")).lower(),
     )
 
 
@@ -164,7 +169,9 @@ def wsgi_app(citry_instance: Citry) -> WSGIApp:
         method = environ.get("REQUEST_METHOD", "GET")
         # The shared rule keeps HEAD off POST-only routes, the same on every adapter.
         if not route_allows_method(matched.route, method):
-            return respond(RouteResponse(content="Method Not Allowed", status=405))
+            # HTTP requires a 405 to name the methods the route does accept.
+            allow = ("Allow", ", ".join(route_allowed_methods(matched.route)))
+            return respond(RouteResponse(content="Method Not Allowed", status=405, headers=(allow,)))
 
         handler = matched.route.handler
         assert handler is not None  # noqa: S101 - match_route only returns handler routes

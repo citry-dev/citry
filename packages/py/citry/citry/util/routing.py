@@ -104,6 +104,18 @@ class RouteRequest:
             request names none.
         native: The untouched host request object: the ASGI scope, the WSGI
             environ, or Django's `HttpRequest`.
+        scheme: The scheme the host reports the request arrived over,
+            lowercase: `"http"` or `"https"`, or `""` when the adapter does
+            not know it. When it is `"https"`, Events refuse a call that is
+            not a `GET` and carries an `Origin` that is not `https:`;
+            when it is `"http"` or `""`, they skip that check. The ASGI adapter reads the scope's `scheme`,
+            the WSGI adapter reads `wsgi.url_scheme`, and the Django
+            adapter reads `request.scheme`, which follows
+            `SECURE_PROXY_SSL_HEADER`. Behind a proxy that serves the site
+            over https and passes plain http to the app, this is `"http"`
+            unless the server reads the scheme the proxy forwards (for
+            example Uvicorn's `--forwarded-allow-ips` or Werkzeug's
+            `ProxyFix(x_proto=1)`).
 
     """
 
@@ -114,6 +126,8 @@ class RouteRequest:
     body: bytes = b""
     content_type: str = ""
     native: Any = None
+    # Last, so a caller that passes the fields by position keeps working.
+    scheme: str = ""
 
 
 class URLRouteHandler(Protocol):
@@ -855,6 +869,20 @@ def route_allows_method(route: URLRoute, method: str) -> bool:
     which skips HEAD, both see every request that reaches a POST handler.
     """
     return method in route.methods or (method == "HEAD" and "GET" in route.methods)
+
+
+def route_allowed_methods(route: URLRoute) -> tuple[str, ...]:
+    """
+    Return the methods ``route`` accepts, for the ``Allow`` header of a 405 answer.
+
+    HTTP requires a 405 to list the methods the resource accepts (RFC 9110
+    section 15.5.6). The list follows :func:`route_allows_method`, so a
+    route that lists ``GET`` also names ``HEAD``, and every adapter that
+    refuses a method sends the same list.
+    """
+    if "GET" in route.methods and "HEAD" not in route.methods:
+        return (*route.methods, "HEAD")
+    return route.methods
 
 
 def match_route(routes: Sequence[URLRoute], path: str) -> MatchedRoute | None:

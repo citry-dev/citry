@@ -2,7 +2,7 @@
      outside the repository and cannot resolve a repo-relative path. -->
 <img src="https://raw.githubusercontent.com/citry-dev/citry/main/docs/assets/citry-wordmark.png" alt="Citry" width="170">
 
-# Citry: Python frontend engineered for AI agents.
+# Citry: Safe, fast, and smart Python frontend engineered for AI agents.
 
 [![PyPI - Version](https://img.shields.io/pypi/v/citry)](https://pypi.org/project/citry/)
 [![PyPI - Python Version](https://img.shields.io/pypi/pyversions/citry)](https://pypi.org/project/citry/)
@@ -50,16 +50,16 @@ More green = earlier feedback = better
 <picture>
   <source
     media="(prefers-color-scheme: dark)"
-    srcset="https://raw.githubusercontent.com/citry-dev/citry/main/docs/assets/benchmarks/errors-20261116T192936Z-62bc495bd6b3-dark.png"
+    srcset="https://raw.githubusercontent.com/citry-dev/citry/main/docs/assets/benchmarks/errors-20261125T123303Z-acc87e2f4494-dark.png"
   >
   <img
-    src="https://raw.githubusercontent.com/citry-dev/citry/main/docs/assets/benchmarks/errors-20261116T192936Z-26133b9c4d03-light.png"
-    alt="Bar chart of how the mistakes that apply to each framework ended. Mistakes reported before the app runs: Citry 56 of 61, Next.js (TypeScript) 45 of 57, Reflex 38 of 54, Nuxt (TypeScript) 39 of 58, ReactPy 24 of 56, FastHTML 20 of 48, django-unicorn 12 of 55, Tetra 9 of 57, Rusty + HTMX + Alpine 6 of 50, Django + HTMX + Alpine 6 of 52, django-components 6 of 54, Jinja + HTMX + Alpine 5 of 51."
+    src="https://raw.githubusercontent.com/citry-dev/citry/main/docs/assets/benchmarks/errors-20261125T123303Z-f0b466dd3cf0-light.png"
+    alt="Bar chart of how the mistakes that apply to each framework ended. Mistakes reported before the app runs: Citry 56 of 61, Next.js (TypeScript) 45 of 57, Reflex 38 of 54, Nuxt (TypeScript) 39 of 58, ReactPy 24 of 56, FastHTML 20 of 48, django-unicorn 12 of 55, Tetra 9 of 57, Django + HTMX + Alpine 6 of 52, Rusty + HTMX + Alpine 6 of 52, django-components 6 of 54, Jinja + HTMX + Alpine 5 of 51."
     width="720"
   >
 </picture>
 
-Citry 1.0.0. Each bar counts only the mistakes that apply to that
+Citry 1.3.0. Each bar counts only the mistakes that apply to that
 framework.
 [How we measured](https://citry.dev/about/benchmarks/#errors-how-we-measured)
 <!-- benchmark-chart:errors end -->
@@ -77,11 +77,11 @@ server builds it.
 <picture>
   <source
     media="(prefers-color-scheme: dark)"
-    srcset="https://raw.githubusercontent.com/citry-dev/citry/main/docs/assets/benchmarks/speed-composed-955d152d8132-d1861236e3ac-dark.png"
+    srcset="https://raw.githubusercontent.com/citry-dev/citry/main/docs/assets/benchmarks/speed-composed-65acf8d7d363-12f9deef1b30-dark.png"
   >
   <img
-    src="https://raw.githubusercontent.com/citry-dev/citry/main/docs/assets/benchmarks/speed-composed-955d152d8132-ee118e9abca1-light.png"
-    alt="Bar chart of the time until the page is usable, fastest first: Nuxt 230 ms, Citry 257 ms, Rusty + HTMX + Alpine 294 ms, Jinja + HTMX + Alpine 300 ms, Next.js 324 ms, Tetra 326 ms, Django + HTMX + Alpine 342 ms, Reflex 409 ms, django-components 475 ms, django-unicorn 508 ms, FastHTML 667 ms, ReactPy 910 ms."
+    src="https://raw.githubusercontent.com/citry-dev/citry/main/docs/assets/benchmarks/speed-composed-65acf8d7d363-415ee79cd1b2-light.png"
+    alt="Bar chart of the time until the page is usable, fastest first: Nuxt 230 ms, Citry 257 ms, Rusty + HTMX + Alpine 296 ms, Jinja + HTMX + Alpine 300 ms, Next.js 324 ms, Tetra 326 ms, Django + HTMX + Alpine 342 ms, Reflex 409 ms, django-components 475 ms, django-unicorn 508 ms, FastHTML 667 ms, ReactPy 910 ms."
     width="720"
   >
 </picture>
@@ -155,7 +155,7 @@ Define a component in ordinary Python. Typed inputs catch misspellings and
 missing values, while `template_data()` chooses exactly what the template can
 read:
 
-```citry
+```py
 from citry import Component
 
 
@@ -204,7 +204,7 @@ Components compose through HTML-like tags. Static inputs look like ordinary
 HTML attributes; prefix an input with `c-` when its value is a Python
 expression:
 
-```citry-html
+```html
 <main>
   <c-Welcome name="Ada" c-messages="user.inbox" />
 </main>

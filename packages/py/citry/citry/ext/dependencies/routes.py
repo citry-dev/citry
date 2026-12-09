@@ -5,7 +5,7 @@ Four endpoints, mounted at the root of the citry prefix (built-in
 extensions own their paths directly; see ``ExtensionManager.urls``)::
 
     <prefix>/cache/{class_id}.{script_type}                  legacy/current class JS or CSS
-    <prefix>/cache/{class_id}.{hash}.{script_type}           a class version or variables script
+    <prefix>/cache/{class_id}.{hash}.{script_type}           a class version, or a css_data() stylesheet
     <prefix>/asset/{file_name}                               a served Dependencies file (local_files="serve")
     <prefix>/citry.{digest}.js                               Citry's Vue browser runtime, named by its hash
     <prefix>/citry.js                                        the same runtime at a stable URL
@@ -13,7 +13,7 @@ extensions own their paths directly; see ``ExtensionManager.urls``)::
 These are what HTML fragments fetch: a fragment carries URLs instead of
 inlined tags, so the same component used by many fragments is downloaded
 once. Class-level scripts repopulate the cache on a miss (they can always be
-rebuilt from the class); variables scripts cannot, which is why multi-worker
+rebuilt from the class); css_data() stylesheets cannot, which is why multi-worker
 deployments that use fragments need a shared cache backend
 (docs/design/dependencies.md sections 4.3 and 8.3).
 
@@ -23,6 +23,7 @@ Handlers are framework-neutral (they return ``RouteResponse``); the
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -35,6 +36,7 @@ from citry.ext.dependencies.scripts import (
     get_cached_component_script,
     get_component_script,
     get_script,
+    servable_asset_name,
 )
 from citry.util.routing import RouteResponse, URLRoute
 
@@ -62,6 +64,14 @@ def asset_content_type(extension: str) -> str:
 
 # A miss may succeed later, once a worker stores the file, so it is never kept.
 _NO_STORE = (("Cache-Control", "no-store"),)
+# A URL hash becomes part of a cache key. Citry names a class version with 12
+# hex characters and a `css_data()` stylesheet with 32; up to 64 leaves room
+# for a full sha256 without letting a long name through. Checking the shape
+# before any lookup keeps a long name, or one with a space or control
+# character, from reaching a backend that raises for it (memcached through
+# Django), which would answer 500 instead of 404. A served file's name is
+# checked the same way, by `servable_asset_name`.
+_SCRIPT_HASH_SHAPE = re.compile(r"[0-9a-f]{1,64}")
 
 RUNTIME_PATH = "citry.js"
 """Stable route path of the client runtime (under the mounted prefix). Pages link the hashed URL instead."""
@@ -116,7 +126,7 @@ def dependency_routes(citry: Citry) -> list[URLRoute]:
         vars_hash: str | None = None,
     ) -> RouteResponse:
         content_type = _CONTENT_TYPES.get(script_type)
-        if content_type is None:
+        if content_type is None or (vars_hash is not None and _SCRIPT_HASH_SHAPE.fullmatch(vars_hash) is None):
             return RouteResponse(status=404, headers=_NO_STORE)
 
         try:
@@ -132,9 +142,10 @@ def dependency_routes(citry: Citry) -> list[URLRoute]:
             # Class-level scripts repopulate the cache on a miss.
             script = get_component_script(script_type, comp_cls)  # type: ignore[arg-type]
         else:
-            # Hashed URLs cover immutable class versions and per-render
-            # variables. Check the class-version namespace first; variables
-            # retain their existing key scheme and fallback.
+            # Hashed URLs cover immutable class versions and `css_data()`
+            # stylesheets. Check the class-version namespace first; a
+            # JavaScript hash that names no class version always misses
+            # (see `get_script`).
             script = get_cached_component_script(citry, class_id, script_type, vars_hash)  # type: ignore[arg-type]
             content_addressed = script is not None
             if script is None:
@@ -143,7 +154,9 @@ def dependency_routes(citry: Citry) -> list[URLRoute]:
                     script = get_cached_component_script(citry, class_id, script_type, vars_hash)  # type: ignore[arg-type]
                     content_addressed = script is not None
                 else:
-                    script = get_script(script_type, comp_cls, vars_hash)  # type: ignore[arg-type]
+                    # A guessed `css_data()` name must take as long to refuse
+                    # whatever the cache holds (see `get_script`).
+                    script = get_script(script_type, comp_cls, vars_hash, even_refusal_cost=True)  # type: ignore[arg-type]
         if script is None or script.content is None:
             # A later request may find the file (another worker stores it),
             # so neither the browser nor a CDN may keep this answer.
@@ -158,6 +171,8 @@ def dependency_routes(citry: Citry) -> list[URLRoute]:
         return resource.revalidated_response(request)
 
     def serve_asset(request: RouteRequest | None, *, file_name: str) -> RouteResponse:  # noqa: ARG001 - unused
+        if not servable_asset_name(file_name):
+            return RouteResponse(status=404, headers=_NO_STORE)
         key = gen_asset_cache_key(file_name)
         content = citry.cache.get(key)
         if content is None:

@@ -40,10 +40,13 @@ way (it only stores and echoes the string):
   time-to-live, set from ``_max_age`` at mint, or 24 hours when it is unset.
 
 Both storage modes share one lifetime rule: a token is valid for ``_max_age``
-after it is minted, or for 24 hours when ``_max_age`` is unset. A token whose
-version this release does not know (one a newer or older release wrote) is
-treated like an expired one, so a version change in a later release costs an
-open page one reload.
+after it is minted, or for 24 hours when ``_max_age`` is unset. A call that
+arrives once the token is past half its lifetime gets a new token with a full
+lifetime, even when State did not change (``state_renewal_due``; the
+dispatcher sends it). So a component that gets a call at least once per half
+lifetime never reaches the expiry. A token whose version this release does
+not know (one a newer or older release wrote) is treated like an expired
+one, so a version change in a later release costs an open page one reload.
 
 The per-call order the dispatcher (a later work package) drives is: verify the
 token, rebuild the State from ``verified.state_kwargs`` (``restore_state``), apply ``stateUpdates`` to
@@ -107,6 +110,7 @@ from citry.ext.events.schemas import (
 )
 from citry.ext.events.state import restore_state, state_field_names, state_model_kind, state_wire_values
 from citry.settings import is_usable_secret
+from citry.util.decimals import REQUEST_DECIMAL_MESSAGE, find_oversized_decimal
 from citry.util.logger import logger
 
 if TYPE_CHECKING:
@@ -123,6 +127,7 @@ __all__ = [
     "VerifiedState",
     "apply_state_updates",
     "mint_state_token",
+    "oversized_state_decimals",
     "verify_state_token",
 ]
 
@@ -164,6 +169,10 @@ _UNKNOWN_VERSION_MSG = (
     "The state token was written in a token version this server does not know (for example by"
     " another Citry release during a deploy). Reload the page to get a fresh token."
 )
+# The shape that `secrets.token_urlsafe(32)` gives a server token's key:
+# 43 URL-safe base64 characters.
+_SERVER_KEY_SHAPE = re.compile(r"[A-Za-z0-9_-]{43}")
+
 _MALFORMED_MSG = (
     "The state token is malformed and could not be read. It may have been truncated or"
     " altered in transit; reload the page to get a fresh token."
@@ -177,10 +186,11 @@ _NO_SIGNING_KEY_MSG = (
 
 
 # How long a State token stays valid when ``_max_age`` is unset, in both
-# storage modes. A server-stored entry needs a lifetime because every render
-# and every State change writes a new one and nothing else removes the old
-# ones. A signed token needs one because anyone who copied it could otherwise
-# send it back for as long as the signing secret stays in use.
+# storage modes. A server-stored entry needs a lifetime because every render,
+# every State change, and every renewal writes a new one and nothing else
+# removes the old ones. A signed token needs one because anyone who copied it
+# and stopped calling could otherwise send it back for as long as the signing
+# secret stays in use.
 _STATE_DEFAULT_MAX_AGE = timedelta(hours=24)
 
 
@@ -206,11 +216,16 @@ class VerifiedState:
             typed State with ``restore_state(cls.State, state_kwargs)``.
         class_id: The class id the token was minted for; already checked to
             match the component the call is dispatching to.
+        renew_after: The time (epoch seconds) when the token is half way
+            through its lifetime. A call that arrives after it gets a new
+            token (see ``state_renewal_due``). ``verify_state_token`` always
+            sets it; ``None`` only in a value built without a token.
 
     """
 
     state_kwargs: dict[str, Any]
     class_id: str
+    renew_after: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -322,9 +337,11 @@ def mint_state_token(
     """
     Turn a State instance into the opaque token delivered with the HTML.
 
-    The same call also runs at the end of a dispatch to re-mint the token from
-    the possibly-mutated State, so the client's stored token always reflects the
-    latest server state.
+    Citry calls this for each component with State that it renders. The
+    dispatcher makes the token after a State change or a renewal with
+    ``prepare_state_token`` and ``commit_state_token`` instead, so it can write
+    the server-storage entry only once the answer that carries the token is
+    ready.
 
     Args:
         state: The State instance to serialize: a dataclass instance, or a
@@ -376,8 +393,40 @@ def mint_state_token(
         msg = f"Unknown storage mode {storage!r}; expected 'signed' or 'server'."
         raise ValueError(msg)
 
+    prepared = prepare_state_token(
+        state,
+        class_id=class_id,
+        secret=secret,
+        max_age=max_age,
+        max_bytes=max_bytes,
+        storage=storage,
+        component_name=component_name,
+    )
+    _commit_prepared_state_token(prepared, cache)
+    return prepared.token
+
+
+def prepare_state_token(
+    state: Any,
+    *,
+    class_id: str,
+    secret: str | list[str] | None,
+    max_age: timedelta | None,
+    max_bytes: int | None,
+    storage: str,
+    component_name: str | None = None,
+) -> PreparedStateToken:
+    """
+    Make a token like ``mint_state_token`` without writing to the cache yet.
+
+    A caller that may still drop the token (the dispatcher sending a new token
+    after a State change or a renewal, which cannot send a token whose public
+    values the browser cannot read) prepares it, checks the rest of its answer,
+    and only then writes the server-storage entry with ``commit_state_token``.
+    So a dropped token leaves no cache entry that nobody will read.
+    """
     state_dict = _state_dict(state, class_id, component_name=component_name)
-    prepared = _prepare_state_token_values(
+    return _prepare_state_token_values(
         state_dict,
         class_id=class_id,
         secret=secret,
@@ -385,8 +434,11 @@ def mint_state_token(
         max_bytes=max_bytes,
         storage=storage,
     )
+
+
+def commit_state_token(prepared: PreparedStateToken, cache: CitryCache | None) -> None:
+    """Write the server-storage entry of a token from ``prepare_state_token``; a signed token writes nothing."""
     _commit_prepared_state_token(prepared, cache)
-    return prepared.token
 
 
 def _prepare_state_token_values(
@@ -458,9 +510,9 @@ def _warn_unbounded_state_cache(cache: CitryCache) -> None:
     _WARNED_UNBOUNDED_CACHES.add(id(cache))
     logger.warning(
         "Server-stored State (_storage = 'server') is kept in an InMemoryCache with state_max_bytes=None."
-        " Each render and each State change adds an entry that lasts until it expires (24 hours unless"
-        " _max_age is set), so the process memory grows with traffic. Keep the default budget, set"
-        " InMemoryCache(state_max_bytes=...), or use a shared backend with a size limit."
+        " Each render, each State change, and each token renewal adds an entry that lasts until it"
+        " expires (24 hours unless _max_age is set), so the process memory grows with traffic. Keep the"
+        " default budget, set InMemoryCache(state_max_bytes=...), or use a shared backend with a size limit."
     )
 
 
@@ -613,9 +665,9 @@ def state_growth_error(
     Return why the browser's writes made State too large, or ``None`` when they did not.
 
     Signed storage cannot sign a State over the cap, so a call that gets a
-    new token is refused before its handler runs. For server storage,
-    every State change stores a new cache entry, so the cap bounds what one
-    call's browser writes can add to the cache. With a ``before`` size, only
+    new token is refused before its handler runs. For server storage, a
+    State change that sends a token stores a new cache entry, so the cap
+    bounds what one call's browser writes can add to the cache. With a ``before`` size, only
     growth past the cap is refused: State the server itself made large keeps
     working when the browser changes it without making it larger.
     """
@@ -738,7 +790,26 @@ def verify_state_token(
         )
         raise InvalidStateError(msg)
 
-    return VerifiedState(state_kwargs=payload["s"], class_id=payload["c"])
+    # A page in use gets a new token once this one is half way through its
+    # lifetime, counted from the token's own mint time and expiry, so a page
+    # that calls at least once per half lifetime never reaches the expiry.
+    minted_at = payload["t"]
+    renew_after = minted_at + (_token_expiry(payload) - minted_at) / 2
+    return VerifiedState(state_kwargs=payload["s"], class_id=payload["c"], renew_after=renew_after)
+
+
+def state_renewal_due(verified: VerifiedState) -> bool:
+    """
+    Whether a verified token is old enough that the call should send a new one.
+
+    A token is due once it is past half its lifetime. Renewing then, rather
+    than only near the expiry, leaves a component that gets a call at least
+    once per half lifetime with a valid token, and costs about one new token
+    per instance per half lifetime. Each server compares the token's times with its own clock,
+    so a token minted by a server whose clock runs ahead is renewed later,
+    never refused for it.
+    """
+    return verified.renew_after is not None and _now() >= verified.renew_after
 
 
 def _refuse_unknown_version_prefix(token: str) -> None:
@@ -884,8 +955,8 @@ def _valid_payload_shape(payload: object) -> bool:
     return expiry is None or (type(expiry) in (int, float) and math.isfinite(expiry))
 
 
-def _check_expiry(payload: dict[str, Any]) -> None:
-    """Reject a token past its expiry field as stale."""
+def _token_expiry(payload: dict[str, Any]) -> float:
+    """The time (epoch seconds) a payload stops being valid."""
     expiry = payload.get("x")
     if expiry is None:
         # Releases before 1.0.0 wrote no expiry when `_max_age` was unset.
@@ -895,6 +966,12 @@ def _check_expiry(payload: dict[str, Any]) -> None:
         expiry = payload["t"] + int(_STATE_DEFAULT_MAX_AGE.total_seconds())
     if isinstance(expiry, bool) or not isinstance(expiry, (int, float)):
         raise InvalidStateError(_MALFORMED_MSG)
+    return expiry
+
+
+def _check_expiry(payload: dict[str, Any]) -> None:
+    """Reject a token past its expiry field as stale."""
+    expiry = _token_expiry(payload)
     if _now() >= expiry:
         msg = (
             "The state token has expired. Reload the page to get a fresh token; the component will"
@@ -914,6 +991,11 @@ def _load_server_payload(key: str, cache: CitryCache | None) -> dict[str, Any]:
         # A server-style token reached a component with no cache to load it from
         # (for example a signed-storage component being sent a token it never
         # minted). Treat it as invalid rather than crash.
+        raise InvalidStateError(_MALFORMED_MSG)
+    # The key comes from the request. Some backends raise for a long key or
+    # one with spaces (memcached through Django), which would answer 500, so
+    # only the shape Citry mints reaches the cache.
+    if _SERVER_KEY_SHAPE.fullmatch(key) is None:
         raise InvalidStateError(_MALFORMED_MSG)
     raw = cache.get(_state_cache_key(key))
     if raw is None:
@@ -1055,6 +1137,11 @@ def _set_on_pydantic_dataclass(state: Any, to_apply: list[tuple[str, Any]], erro
                             bounded.validate_assignment(checker, state, name, value)
                         except ValueError as error:
                             _record_model_errors(error, errors, state_cls)
+                    # The class built the fields' values from the writes, and
+                    # a validator may have changed other fields too, so every
+                    # field is checked; a refused batch is undone below.
+                    if not errors:
+                        _check_state_decimals(state, state_cls, errors)
                 elif checker is not None:
                     _check_dataclass_batch(state, to_apply, errors)
                 if not errors and not checks_assignment:
@@ -1149,6 +1236,11 @@ def _check_dataclass_batch(state: Any, to_apply: list[tuple[str, Any]], errors: 
         except ValueError as error:
             _record_model_errors(error, errors, state_cls)
             continue
+        # The State keeps the browser's text here, but the next call's
+        # restore builds this checked value from it, so the size check reads
+        # the checked value.
+        if not _check_field_decimals(name, checked, errors):
+            continue
         if check.reads_other_fields:
             current[name] = checked
     if errors or not check.checks_across_fields:
@@ -1161,9 +1253,13 @@ def _check_dataclass_batch(state: Any, to_apply: list[tuple[str, Any]], errors: 
     merged.update(to_apply)
     init_names = {item.name for item in dataclass_fields(state) if item.init}
     try:
-        restore_state(state_cls, {key: item for key, item in merged.items() if key in init_names})
+        rebuilt = restore_state(state_cls, {key: item for key, item in merged.items() if key in init_names})
     except ValueError as error:
         _record_model_errors(error, errors, state_cls)
+        return
+    # A model validator or `__post_init__` may derive a field from the
+    # writes, so every field of the State the next restore builds is checked.
+    _check_state_decimals(rebuilt, state_cls, errors)
 
 
 # The field message when an author's validator fails with an error Pydantic
@@ -1362,11 +1458,76 @@ def _apply_model_state_updates(state: Any, updates: Mapping[str, Any], writable:
             "Some state updates were rejected; see the field messages.",
             fields={"_state": _NOT_CHECKED_MESSAGE},
         ) from error
+    # Pydantic accepted the writes, but a Decimal it built from them may be
+    # far too large to write out, so every field is checked before the
+    # State changes: the written fields, and any field a validator derived
+    # from them. Every field, not only the ones that compare unequal,
+    # because `Decimal("0E-1000000") == Decimal(0)`.
+    _check_state_decimals(checked, state_cls, errors)
+    if errors:
+        raise _rejected_updates(errors)
     # Every field takes the checked model's value, so a value a validator
     # derives from a written field is current too. The values are copied
     # without assignment validation, which already ran.
     state.__dict__.update({name: checked.__dict__[name] for name in state_field_names(type(state))})
     return tuple(sorted(updates))
+
+
+def oversized_state_decimals(state: Any, state_cls: type) -> dict[str, str] | None:
+    """
+    Return the field messages for a restored State that holds a ``Decimal`` outside the request range.
+
+    A State token signed by an earlier release, a State the server stored
+    before it checked browser writes, or a value the app's own code put in
+    State may hold such a value. The dispatcher refuses the call before any
+    handler runs, and a cached render is not replayed, so the value is never
+    written out and the token is never signed again with a new expiry.
+
+    Returns:
+        ``None`` when every field fits, else the per-field messages.
+
+    """
+    errors = FieldErrors()
+    _check_state_decimals(state, state_cls, errors)
+    if not errors:
+        return None
+    fields, _unlisted = errors.limited()
+    return fields
+
+
+def _check_state_decimals(state: Any, state_cls: type, errors: FieldErrors) -> None:
+    """Record an error for each field of ``state`` that holds a ``Decimal`` outside the request range."""
+    for name in state_field_names(state_cls):
+        # A field with `init=False` may still be unset.
+        if hasattr(state, name):
+            _check_field_decimals(name, getattr(state, name), errors)
+
+
+def _check_field_decimals(name: str, value: Any, errors: FieldErrors) -> bool:
+    """
+    Record an error when the value of State field ``name`` holds a ``Decimal`` outside the request range.
+
+    A State field is often shown on the page, so a ``Decimal`` such as
+    ``"1e999999999"`` that a template formats with ``.2f`` would be written
+    out digit by digit on every render. Event arguments get the same check
+    (see ``citry.util.decimals``).
+
+    Returns:
+        ``True`` when the value fits.
+
+    """
+    found = find_oversized_decimal(value)
+    if found is None:
+        return True
+    path: Any = (None, name)
+    for part in found:
+        # A set item or a dict key has no key of its own, so it and
+        # anything inside it are reported at its container's path.
+        if part is None:
+            break
+        path = (path, part)
+    errors.add(path, REQUEST_DECIMAL_MESSAGE)
+    return False
 
 
 def _is_pydantic_v1_config_error(error: BaseException) -> bool:

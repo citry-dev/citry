@@ -8,6 +8,8 @@ from citry._output_html import scan_output_html
 from citry.attrs import _html_attr_identity
 from citry_core.html_transform import mark_html, static_html_node_count, validate_html_fragment_boundary
 
+from .capture import IncompleteStaticHtmlError, ScriptInStaticHtmlError
+
 # How the fragment check starts its message when it refuses a parse error
 # rather than the shape of the tags (`validate_html_fragment_boundary`). Keep
 # in step with the message in `output_scanner.rs`.
@@ -55,7 +57,7 @@ def reject_cross_boundary_html(html: str, *, origin: str) -> None:
                 " Inside an interactive component, Vue inserts this HTML as one block, and Citry reads it"
                 f" first to check it.{hint}"
             )
-            raise ValueError(msg) from error
+            raise IncompleteStaticHtmlError(msg) from error
         # The check names a parse error it refuses by its name in the HTML
         # standard, so the message can say what to fix in the text itself;
         # the tag rules cover the shape of the tags.
@@ -76,7 +78,7 @@ def reject_cross_boundary_html(html: str, *, origin: str) -> None:
                 " tag starts and ends. Static pages do not need this, because there the HTML is written"
                 " into the page as is."
             )
-            raise ValueError(msg) from error
+            raise IncompleteStaticHtmlError(msg) from error
         msg = (
             f"{origin} is not a complete HTML fragment: {preview!r}. Inside an interactive component,"
             " Vue inserts this HTML as one block, so every tag it opens must be closed inside it, it must"
@@ -85,7 +87,60 @@ def reject_cross_boundary_html(html: str, *, origin: str) -> None:
             " template into it. Static pages do not have this rule, because there the HTML is written into"
             " the page as is."
         )
-        raise ValueError(msg) from error
+        raise IncompleteStaticHtmlError(msg) from error
+
+
+def reject_noscript_in_opaque_html(html: str, *, origin: str) -> None:
+    """
+    Reject opaque markup that holds a `<noscript>` element.
+
+    Vue builds an opaque block by parsing it inside a `<template>`. Chromium
+    and WebKit parse there with scripting off, so the markup inside a
+    `<noscript>` becomes real elements, which load and run once Vue moves them
+    into the page, while the page's own parse keeps that markup as inert text.
+    The Vue writer calls this for every `Markup` value, the trusted HTML that
+    data can reach, both where it becomes a block of its own and inside the
+    contents of a `#c-ignore` or `v-pre` element. `<c-raw>` and the rest of
+    those contents are written in the template, so they are not checked. The
+    browser runtime checks each block made from a `Markup` value again before
+    Vue inserts it.
+    """
+    # Most blocks never name the tag, so skip the scan for them.
+    if "noscript" not in html.casefold():
+        return
+    if any(element.start_tag.name.content == "noscript" for element in scan_output_html(html).elements):
+        msg = (
+            f"{origin} holds a <noscript> element, which is not accepted inside an interactive component."
+            " Vue inserts this HTML as one block that the browser reads with scripts turned off, so Chromium"
+            " and Safari would show and run the contents of the <noscript>. Move the <noscript> outside the"
+            " component, or remove it from the HTML."
+        )
+        raise ScriptInStaticHtmlError(msg, tag="noscript")
+
+
+def reject_script_in_opaque_html(html: str, *, origin: str) -> None:
+    """
+    Reject opaque markup that holds a `<script>` element.
+
+    Vue builds an opaque block by parsing it inside a `<template>`, and the
+    browser never runs a script parsed there. The script would run only when a
+    hydrating page first loads, and never once Vue inserts the block again, so
+    it would work only some of the time. The Vue writer calls this for HTML
+    that Citry did not compile, such as a template whose `{% %}` tags another
+    engine renders, because its author expects the script to run as it does
+    on a static page.
+    """
+    # Most blocks never name the tag, so skip the scan for them.
+    if "script" not in html.casefold():
+        return
+    if any(element.start_tag.name.content.casefold() == "script" for element in scan_output_html(html).elements):
+        msg = (
+            f"{origin} holds a <script> element, which is not accepted inside an interactive component."
+            " Vue inserts this HTML as one block, and the browser never runs a script inserted that way, so"
+            " it would run only when a page that Vue hydrates first loads."
+            " Move the script into the component's js, or onto the page outside the component."
+        )
+        raise ScriptInStaticHtmlError(msg, tag="script")
 
 
 def mark_opaque_html(html: str, markers: tuple[tuple[str, object], ...]) -> str:
@@ -152,4 +207,10 @@ def opaque_html_record(html: str, *, pinned: bool = False) -> dict[str, object]:
     return record
 
 
-__all__ = ["mark_opaque_html", "opaque_html_record", "reject_cross_boundary_html"]
+__all__ = [
+    "mark_opaque_html",
+    "opaque_html_record",
+    "reject_cross_boundary_html",
+    "reject_noscript_in_opaque_html",
+    "reject_script_in_opaque_html",
+]

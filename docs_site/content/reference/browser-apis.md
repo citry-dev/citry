@@ -10,7 +10,7 @@ for, what it takes and returns, and when it fails. Vue still provides
 component state, props, events, and lifecycle hooks. This page covers only
 what Citry adds on top.
 
-The names fall into five groups:
+The names fall into six groups:
 
 - **Component JavaScript:** [`$component`](#component),
   [`onServerRender`](#on-server-render), and
@@ -22,6 +22,7 @@ The names fall into five groups:
 - **Page-wide events API:** [`Citry.events`](#citry-events), the
   [`citry:events:*` events](#events-fired-around-each-call), and how to
   [handle out-of-date pages](#out-of-date-pages).
+- **Fragments:** [`Citry.fragments.load`](#citry-fragments-load).
 - **Vue and translations:** [`Citry.vue`](#citry-vue),
   [`Citry.vue.use`](#citry-vue-use), and [`$i18n`](#i18n).
 
@@ -364,12 +365,18 @@ Citry.configure({
 | `csrf` option | Meaning |
 | --- | --- |
 | `token` | The token: a string, or a function that returns one. Citry calls the function before each request. |
-| `cookie` | The name of the cookie to read the token from when `token` is not set. The default is `csrftoken`. |
-| `header` | The request header that carries the token. The default is `X-CSRFToken`. |
+| `cookie` | The name of the cookie to read the token from when `token` is not set. The default is the server's [`_csrf_cookie`](/security/#csrf-names), or `csrftoken`. |
+| `header` | The request header that carries the token. The default is the server's [`_csrf_header`](/security/#csrf-names), or `X-CSRFToken`. |
 
-With no `Citry.configure` call, Citry reads the `csrftoken` cookie and sends
-it as `X-CSRFToken`, which is what Django expects. Each `csrf` value
-replaces the earlier one as a whole, and requests sent afterwards use it.
+With no `Citry.configure` call, Citry uses the names from the server's
+[`_csrf_cookie` and `_csrf_header` settings](/security/#csrf-names), and
+without those it reads the `csrftoken` cookie and sends it as
+`X-CSRFToken`, which is what Django expects. Each name the call sets
+wins over the server's setting, whether the call runs before or after
+the page's first app starts. A later call replaces the earlier call's
+names as a whole, and a name it leaves out falls back to the server's
+setting. An option given as `undefined` counts as left out. Requests
+sent afterwards use the new values.
 When the token is empty, or the cookie is missing, Citry sends no token
 header.
 
@@ -396,6 +403,40 @@ its own headers, and names the browser does not let a page send, such as
 [`Citry.events.configure`](#citry-events-configure) can set a different
 token for event calls. Event calls then use that token, and the request
 that loads messages keeps using the `Citry.configure` token.
+
+<h3 class="doc-heading" id="citry-page-nonce"><code>Citry.pageNonce</code></h3>
+
+Get the page's CSP nonce, so that a request your own code sends (htmx,
+`fetch()`) can tell the server which page it comes from. Call it after
+Citry's runtime has loaded:
+
+```js
+const nonce = window.Citry?.pageNonce?.();
+const url = new URL("/cards/42", location.href);
+const response = await fetch(url, {
+  headers: nonce ? {"X-Citry-Page-Nonce": nonce} : {},
+  redirect: "error",
+});
+```
+
+It returns the nonce on the tag that loaded Citry's runtime, or `null`
+when that tag has none. The server reads the header with
+`page_nonce_from_headers()` and serializes the fragment with that nonce,
+so the fragment starts in the tab that asked for it. Send the header only
+to your own origin, and build the URL from `location.href`: `fetch()`
+resolves a relative path against the page's base URL, which a `<base>`
+tag can change. `redirect: "error"` keeps a redirect from passing the
+header on to another site. See [Nonces in fragments](/security/#html-fragments),
+which also has an htmx snippet.
+
+Citry never adds the nonce to a fragment itself. A fragment starts only
+when the server wrote the page's nonce into it.
+
+!!! warning "Experimental"
+
+    `Citry.pageNonce` and the `X-Citry-Page-Nonce` header are
+    experimental. They may change in a minor release without a
+    deprecation period.
 
 ## Page-wide events API
 
@@ -520,6 +561,14 @@ Promise. The Promise rejects when:
 - the array is not a valid action list;
 - an action targets a component that is no longer on the page;
 - the actions target components in different Vue apps;
+- a `redirect` action names a URL that Citry refuses to follow, such as
+  one with a scheme other than `http:` or `https:` (for a redirect with
+  `wait: false`, Citry logs the error instead);
+- an `event` action names a standard DOM event such as `click`, or a
+  name that starts with `citry:`, `vue:`, or `vnode-`, in any letter
+  case. [`Dispatch` browser events](/events/actions/#notify-browser-code-that-something-happened)
+  explains which names Citry refuses. For an action with `wait: false`,
+  Citry logs the error instead;
 - a `state` action has no `publicState`, the component's public State
   values (this rejects with a `TypeError`).
 
@@ -557,7 +606,7 @@ envelope only for other methods:
 | --- | --- |
 | `url` | The event route, with the query string for a `GET` handler. |
 | `method` | The HTTP method, usually `POST`. |
-| `headers` | A new object with the request headers, including the CSRF token on calls that are not `GET`. |
+| `headers` | A new object with the request headers, including the CSRF token on calls that are not `GET`, and the State token in `X-Citry-State-Token` on a `GET` call to a handler that reads State. |
 | `signal` | An `AbortSignal` that fires when the call times out or Citry cancels it, for example because the component was removed. |
 
 Send `request.headers` to the server with the envelope. When a handler
@@ -565,7 +614,11 @@ returns a render, the server reads the `X-Citry-Vue-App`,
 `X-Citry-Vue-Occurrence`, and `X-Citry-Vue-Revision` headers to find the
 component the browser shows. Without them the call fails with
 `handler_error`, and the server log says the app, occurrence, or
-revision header is missing or invalid. The simplest transport sends the
+revision header is missing or invalid. A `GET` call to a handler that
+reads State carries its State token in `X-Citry-State-Token`, not in
+`url`. When the server answers such a call with `invalid_state`, Citry
+calls `send` once more, with a copy of the envelope, the token in `url`,
+and without that header. The simplest transport sends the
 envelope and `request.headers` to `request.url`, Citry's own event
 route.
 
@@ -713,6 +766,61 @@ The Events guides cover [State](/events/state/),
 [template bindings](/events/bindings/),
 [returned actions](/events/actions/), and
 [event routes](/events/routes/).
+
+## Fragments
+
+<h3 class="doc-heading" id="citry-fragments-load"><code>Citry.fragments.load</code></h3>
+
+Start a [Vue fragment](/advanced/html-fragments/) from your own script.
+Usually you do not need it: Citry starts the fragments it finds in the
+page by itself. Call it when Citry refuses to start a fragment on a page
+whose Citry script has no CSP nonce, because the fragment names a script
+that Citry does not serve itself, such as a `Script(url=...)` dependency
+(see [Nonces in fragments](/security/#html-fragments)).
+
+```text
+Citry.fragments.load(data)
+```
+
+`data` is the parsed JSON of the fragment's
+`<script type="application/json" data-citry-vue-fragment>` tag. Insert
+the fragment's HTML without that tag first, so the element the fragment
+mounts into is in the page:
+
+```js
+const html = await (await fetch("/chart-fragment")).text();
+const template = document.createElement("template");
+template.innerHTML = html;
+const block = template.content.querySelector(
+  "script[data-citry-vue-fragment]",
+);
+block.remove();
+document.getElementById("chart").append(template.content);
+await Citry.fragments.load(JSON.parse(block.textContent));
+```
+
+The call returns a Promise that resolves once the fragment's Vue app has
+mounted. It rejects with an `Error` when:
+
+- the data is not a fragment;
+- it comes from another Citry release (it then also fires
+  [`citry:fragments:stale`](#out-of-date-pages));
+- the element the fragment mounts into is missing, appears more than
+  once, or sits inside another Vue app;
+- or a script fails to load.
+
+Citry trusts data passed to this call as it trusts its own server. It
+does not run the checks it runs on a fragment it finds in the page:
+
+- **It does not check the nonce.** On a page with a nonce-based CSP,
+  Citry still gives the page's nonce to every script and stylesheet the
+  fragment loads, so they run under the policy.
+- **It does not check the URLs.** The fragment may load scripts from any
+  site, and send its server events and its requests for translated
+  messages wherever its data says.
+
+So pass only data your own server wrote for this page, never text that
+came from a visitor, a URL, or storage that visitors can write to.
 
 ## Vue and translations
 

@@ -75,6 +75,10 @@ carries the rules, or the work is done without them.
   what is next, open decisions) in a short progress file named in its brief.
   The measurements behind this rule are in
   [`docs/agent/RATIONALE.md`](docs/agent/RATIONALE.md#token-cost-of-long-running-agents).
+- **Long-running agents report progress.** Ask every long-running agent for
+  a short progress note at each stage boundary and at least every 20
+  minutes, and relay each note to the maintainer in a few lines. When you
+  start one, say what it will do and roughly how long it takes.
 - **Check free disk space before starting agents in parallel.** Every
   worktree, virtual environment (venv), build, and test run writes to the
   same disk as Claude Code's temporary directory, and when it fills, every
@@ -94,6 +98,62 @@ carries the rules, or the work is done without them.
   it to find definitions and references rather than grepping and then reading
   whole files. Read the line range you need rather than the whole file. Every
   read stays in the agent's context and is re-read on each later turn.
+
+## Working with the maintainer
+
+- Ask questions in your reply, not through a question dialog. A dialog stops
+  every background agent until someone answers it. Write each decision as a
+  short numbered item with the options and your recommendation, hold only the
+  work that depends on it, and keep the rest moving.
+- In a planning or review session, "go ahead" moves the plan, the issues, or
+  the design docs forward. Write code only when the session is about
+  implementation, and ask when you cannot tell.
+- Do not end a turn with a status list while known tasks you can do remain
+  (for a subagent, tasks within its brief). Stop only when every open item
+  waits on the maintainer: a review, a merge, or a decision.
+- Check state again before you act on it. Hours can pass between messages
+  and other agents work in this repository meanwhile, so a branch position,
+  the number of changed files, a package version, a tag, or a workflow
+  setting you saw earlier may be wrong now. Say so when a fresh check
+  contradicts something said earlier.
+- **Start text you post with the name of the model that wrote it.** When you
+  post a comment, open an issue or a pull request, write a review, or post
+  similar text on our GitHub repositories (`citry-dev` and
+  `django-components`), put the model name in parentheses on the first line,
+  such as `(Opus 5.5)`, then a blank line, then the text. Leave the prefix out
+  only when the maintainer tells you to post in their name. Before you post
+  anywhere else, ask whether to post in the maintainer's name (no prefix) or
+  as the agent (with the prefix). Brief subagents that post with the same
+  rule.
+- Do not merge a pull request unless the maintainer explicitly tells you to
+  merge it; the maintainer reviews every pull request first. Open it ready
+  for review and list it in your report. When the scope of a merge
+  instruction is unclear, ask which pull requests it covers.
+- **Offer to drive a well-documented routine task to completion.** Once a
+  routine task, such as a release, has been done at least once and its steps
+  are written down in full, you may offer to carry the next one through to
+  the end: open and merge its pull requests, publish, and similar steps. Do
+  it only after the maintainer grants that permission explicitly for that
+  task, and only for what was granted. The grant ends when the task is done.
+
+## Sibling repositories
+
+Two private repositories are usually cloned beside this checkout:
+`citry-dev/citry-ops` (outreach, metrics, content) and
+`citry-dev/citry--security` (private security work). A session started here
+does not load either sibling's `CLAUDE.md`.
+
+- Before you work in either repository, read its own `CLAUDE.md`. When you
+  brief a subagent to work there, name that file in the brief.
+- Log a hole in a released version, and any decision it needs, in
+  `citry--security`'s `TRACKER.md` section 8, and keep it out of this
+  repository, `citry-ops`, and any public place. Mechanism 7 step 5 says how
+  to handle each kind of hole.
+- Both sibling `CLAUDE.md` files copy, in shorter form and under their own
+  headings, "Delegating to subagents and workflows", "Working with the
+  maintainer", and "House style" from this file. When you change one of
+  those sections here, carry the change over in the same session, or name
+  the follow-up in your report.
 
 ## What this project is
 
@@ -304,19 +364,29 @@ brief use that list:
   `attrs=` argument (and the other `*_attrs=` arguments) lets data choose
   the name. A data-chosen name can add an `on*` handler, set a DOM
   property such as `innerHTML`, or contain a form feed or other control
-  character, which the browser reads as the end of the name.
+  character, which the browser reads as the end of the name. In a
+  component with `js`, Vue reads some names itself instead of writing
+  them: `ref`, `ref_for` and `ref_key` make Vue store the element in the
+  component's own value of that name.
 - **URL attributes.** `href`, `src`, `action`, `formaction`, `srcset`,
-  `xlink:href`, the URL in `<meta http-equiv="refresh">`, and the `to`,
-  `from`, `by` or `values` of an SVG `<set>` or `<animate>` that changes a
-  link. A `javascript:` URL runs code, and a `data:` URL can open a
-  document that runs code.
+  `xlink:href`, `href` on a MathML element (which WebKit and Firefox
+  open like a link's when a visitor clicks it), the URL in
+  `<meta http-equiv="refresh">`, and the `to`, `from`, `by` or `values`
+  of an SVG `<set>` or `<animate>` that changes a link. A `javascript:`
+  URL runs code, and a `data:` URL can open a document that runs code.
+  WebKit renders a `data:` document as HTML when it cannot display the
+  type, including a type written with a control character in it, and
+  Chromium keeps a tab or line break written inside a `data:` URL.
 - **Embedded documents.** An `iframe srcdoc` value, or a `data:` document
   opened in a frame, by a link or by a form, is a whole page with its own
   scripts and its own embedded documents.
 - **Tag names.** `<c-element>` and the Citry UI components that take a
   tag. A data-chosen `script`, `style`, `plaintext` or `iframe` changes
   how the browser reads the element's content, and `base`, `meta` or
-  `link` changes how the page loads.
+  `link` changes how the page loads. A data-chosen `svg` or `math` (and
+  `mglyph` or `malignmark` inside a MathML text element) switches the
+  browser into SVG or MathML parsing, where `<style>`, `<noscript>` and
+  similar elements in trusted HTML stop keeping their contents as text.
 - **CSS.** `css_data()` values, in the stylesheet Citry generates from
   them and in inline `<style>`, and `:style` bindings. Citry must write
   them so they read the same under any encoding the page declares.
@@ -327,10 +397,22 @@ brief use that list:
   it, through `tr()`, `<c-trans>` and the browser i18n runtime.
 - **Markers for Citry's browser code.** Render ids, root markers and
   hydration markers. Data must not be able to write one.
+- **Event names in `Dispatch` actions.** An Events `Dispatch` action
+  fires a bubbling `CustomEvent` on the calling component's first
+  element, so every listener for that name runs on the element, its
+  ancestors, `document` and `window`, including Vue `@click` handlers
+  and `@c-*` bindings that call the server. A name such as `click`, or
+  one starting with `citry:`, `vue:` or `vnode-`, would run listeners
+  the app never meant to call, so `Dispatch` refuses those names in any
+  ASCII letter case, and the browser refuses them again before it fires
+  the event. The name must come from app code, never from request data,
+  because a custom name still picks which of the app's listeners run.
 - **Addresses and keys the browser code takes from the server.** Fragment
   and definition scripts, Events request URLs, and State and locale
   names, which the browser code must look up so that a name such as
-  `__proto__` reaches only its own entry.
+  `__proto__` reaches only its own entry. The browser code must also
+  resolve the URLs it loads against the page's address, so an injected
+  `<base>` tag cannot move them.
 - **Navigation.** `Redirect`, `PushUrl` and `ReplaceUrl`, including the
   `Location` header on the no-JavaScript form path, which must not hold a
   control character.
@@ -349,10 +431,12 @@ brief use that list:
   browsers differ from each other. Known cases are the contents of a
   `<select>`, SVG and MathML elements that hold HTML and misplaced end
   tags inside them, the mode a doctype picks for an `iframe srcdoc`
-  document (quirks or standards mode), and HTML that a script inserts into
-  another page or into a `<template>`. The output checks must read a page
-  every way a supported browser can build it, or report a page they cannot
-  read.
+  document (quirks or standards mode), HTML that a script inserts into
+  another page or into a `<template>`, Chromium's and WebKit's rules for
+  a `</form>` inside a `<template>`, and Chromium's `<noscript>` and
+  `</form>` rules together in HTML set on a `<template>`. The output
+  checks must read a page every way a supported browser can build it, or
+  report a page they cannot read.
 - **The page's declared encoding.** A browser reads the page in the
   encoding that a response header or a `<meta charset>` names, and in some
   encodings the same bytes mean something else. In ISO-2022-JP an escape
@@ -409,9 +493,9 @@ Then follow these steps:
      maintainer opens a private advisory as [`SECURITY.md`](SECURITY.md)
      describes, and the fix is built in that advisory's private fork. Sweep
      for siblings there (Mechanism 3). The fix's regression tests, docs note,
-     and changelog entry stay in the private fix and become public only when
-     the advisory is published, which overrides the usual rule to publish
-     those with the change.
+     and changelog entry stay in the private fix until the fix lands on
+     `main` for its release, right before the advisory is published. This
+     overrides the usual rule to publish those with the change.
 
    When you can't tell whether a release has it, treat it as released.
 6. **Say in the docs when an input is author-only.** When a value is trusted
@@ -465,7 +549,7 @@ these are source-controlled and visible in `git status`, which is the point.
 | Crate-local gotcha specific to one crate | `/<crate>/AGENTS.md` - "Gotchas" section |
 | Monorepo dev/build/release convention | [`/docs/codebase.md`](docs/codebase.md) |
 | Why a rule exists / post-mortem context | [`/docs/agent/RATIONALE.md`](docs/agent/RATIONALE.md) |
-| Per-user, repo-specific preference | `/.claude/settings.local.json` or `/CLAUDE.local.md` (both gitignored) |
+| Per-user or machine-local setting (local paths, tool permissions) | `/.claude/settings.local.json` or `/CLAUDE.local.md` (both gitignored) |
 
 **Pick one location, not two.** If a fact already lives in
 [`docs/codebase.md`](docs/codebase.md) or another source-controlled design
@@ -473,7 +557,7 @@ document, the agent entry is a one-line pointer, not a copy.
 
 **Do not** write durable project knowledge into the machine-local, gitignored
 agent memory store (`~/.claude/projects/<project>/memory/`). That store is for
-genuine per-user/machine-local preferences only. Architectural facts go in the
+genuine per-user or machine-local settings only. Architectural facts go in the
 source-controlled docs above so the whole team (and future sessions) see them.
 
 When **looking for** knowledge, in order: this file, then
@@ -632,6 +716,12 @@ relevant crate's `AGENTS.md`, then its `docs/agent/INDEX.md`, then
   or composite action contains one of the three values above. It does not
   follow a value through a step or job output, and nothing checks the
   Dependabot rule, so both rest on review.
+- **Pin a third-party action to a full commit SHA** with its tag in a
+  comment, such as `actions/checkout@<40-hex sha> # v7`. Dependabot
+  proposes updates from that comment, and the `workflow_action_pins`
+  validator fails the gate on a tag or branch reference. A few SHAs are also
+  named in `scripts/validators/toolchain.py` and move with it. See
+  [Pinning GitHub Actions](docs/codebase.md#pinning-github-actions).
 - **Version numbers use full major.minor.patch format.** Write `1.3.0`, not
   `1.3`, in changelogs, commit messages, and anywhere a version is
   referenced.
@@ -966,6 +1056,20 @@ once passed locally:
 - Prefer a robust solution over a one-line shortcut. When choosing between
   proper architecture and a quick patch, recommend the proper one outright.
 - Honest analysis. Do not validate user suggestions uncritically.
+- **Judge by evidence, and state results with confidence.**
+  - Judge a tool, library or design by what you checked: its code, its
+    tests, and whether it does the job. A label such as "alpha", "0.x",
+    "no releases yet" or "few stars" is one fact among others, not a
+    verdict. Report what you found when you read it.
+  - When work was done properly, state its result plainly and stand
+    behind it. Name the limits once, in their own section, and make them
+    specific: what was not measured, and what could change the result.
+    Then invite others to check it and try to break it. Do not attach
+    "preliminary", "early" or "tentative" to every mention, or hedge
+    every sentence. Repeated hedging reads as doubt about the work, not
+    as rigour.
+  - Caution about an uncertain claim means testing it (Mechanism 6,
+    "Prove uncertain behavior"), not softening the wording.
 - **Design docs must state error modes, not only the happy path.** When a
   design doc proposes a setting, field, format, or mechanism, say what happens
   on invalid or unexpected input: rejected at construction, ignored, defaulted,

@@ -37,7 +37,7 @@ faster, by about 28 ms. Shorter bars are faster.
   [How we measured](#how-the-numbers-were-taken)).
   Django + HTMX + Alpine and Next.js are 42 and 56 ms slower.
 - **Second load, 257 ms**: Nuxt is about 28 ms faster.
-  Rusty + HTMX + Alpine and Jinja + HTMX + Alpine are 37 to 43 ms
+  Rusty + HTMX + Alpine and Jinja + HTMX + Alpine are 39 to 43 ms
   slower. Next.js, Tetra, and Django + HTMX + Alpine are 67 to 85 ms
   slower.
 - **Slower on both loads**: Reflex, django-components, django-unicorn,
@@ -67,21 +67,28 @@ faster, by about 28 ms. Shorter bars are faster.
 ### How we measured { #how-the-numbers-were-taken }
 
 Each bar is a single measurement. Jinja + HTMX + Alpine's first load
-took 295, 304 and 317 ms in three runs of the same setup, so treat a
+took 295, 304, 317 and 319 ms in four runs of the same setup, so treat a
 gap of about 20 ms or less as noise. Each framework reports its own
 server time, so the work it covers can differ a little. Citry was
-measured on 2026-11-16 and the other eleven frameworks on 2026-10-19,
-on the same Mac.
+measured on 2026-11-16, Rusty + HTMX + Alpine on 2026-11-25 and the
+other ten frameworks on 2026-10-19, on the same Mac.
 
 ??? "Dates, versions and repeat runs"
 
-    - **When**: Citry on 2026-11-16, the other eleven frameworks on
-      2026-10-19.
+    - **When**: Citry on 2026-11-16, Rusty + HTMX + Alpine on
+      2026-11-25, the other ten frameworks on 2026-10-19.
     - **Which Citry**: Citry 1.0.0 and citry-core 2.1.0, both installed
       from PyPI. The Citry app uses Citry's Vue runtime and
       [`simple="vue"`](/performance/simple-components/). The 2026-10-19
       run measured all twelve frameworks with Citry 0.6.0 and citry-core
-      1.8.0 from PyPI; the charts use that run only for the other eleven.
+      1.8.0 from PyPI; the charts use that run only for the other ten.
+    - **Which Rusty**: Django Rusty Templates at commit `6d10c20`,
+      committed on 2026-11-24, rendering the Django + HTMX + Alpine app's
+      templates unchanged; a test checks that both apps produce the same
+      HTML. The 2026-10-19 run used commit `0725f87`, which rendered
+      `{% empty %}` wrongly for an empty list, so its app rewrote each
+      `{% empty %}` branch. The charts take Rusty's numbers from the
+      2026-11-25 run.
     - **Where**: every run used the same Apple M4 Mac with Chromium 151,
       an empty browser cache, and a local connection.
     - **Same Mac, same times**: the 2026-11-16 run also measured
@@ -89,6 +96,12 @@ on the same Mac.
       on both days. Its totals changed by 9 ms on the first load and
       11 ms on the second, which is within the noise, so the charts keep
       its 2026-10-19 numbers.
+    - **Same Mac again**: the 2026-11-25 run also measured Citry and
+      Jinja + HTMX + Alpine again. Citry's totals were 318.7 ms on the
+      first load (314.6 ms kept) and 254.4 ms on the second (257.3 ms
+      kept); Jinja's were 318.7 ms (304.2 ms kept) and 299.2 ms
+      (299.8 ms kept). All are within the noise, so the charts keep the
+      earlier numbers for both.
     - **Repeat run**: a second run on 2026-11-16 gave Citry 313 ms on the
       first load and 249 ms on the second. The charts show the earlier
       run.
@@ -101,7 +114,7 @@ the same 63 mistakes in each (a misspelled component name, a
 wrong-typed input, an unclosed tag, and so on), and recorded **where
 each mistake was first reported**.
 
-Citry 1.0.0 reports **56** of the 61 mistakes that apply to it before
+Citry 1.3.0 reports **56** of the 61 mistakes that apply to it before
 the app runs, in the editor or a command-line check. Next.js comes
 next with 45 of 57, then Nuxt with 39 of 58 and Reflex with 38 of 54.
 The Django, Rusty, django-components and Jinja apps with HTMX and
@@ -129,7 +142,7 @@ warnings. The dashed line is Citry's number.
 ### Where Citry stands { #errors-where-citry-stands }
 
 - **Before the app runs: 56 of 61** (47 errors, 9 warnings),
-  measured on the Citry 1.0.0 release (see
+  measured on the Citry 1.3.0 release (see
   [How we measured](#errors-how-we-measured)). Two of the 63 mistakes
   don't apply to Citry.
 - **Warning only: 9** of those 56, reported before the app runs, but
@@ -160,7 +173,7 @@ under [Error benchmark apps](#frameworks).
     | django-unicorn | 12 of 55 |
     | Tetra | 9 of 57 |
     | Django + HTMX + Alpine | 6 of 52 |
-    | Rusty + HTMX + Alpine | 6 of 50 |
+    | Rusty + HTMX + Alpine | 6 of 52 |
     | django-components + HTMX + Alpine | 6 of 54 |
     | Jinja + HTMX + Alpine | 5 of 51 |
 
@@ -193,16 +206,20 @@ under [Error benchmark apps](#frameworks).
 
     - the child's event sends a number where the parent expects text:
       clicking the child's button changes nothing
-    - a handler that takes more arguments than the event sends: the
-      extra argument is `undefined`
+    - the parent's handler takes more arguments than the child's event
+      sends: the extra argument is `undefined`
     - the server and browser render different content in a part that
       passes values to a child component: the page shows the browser's
-      version with no error
+      version with no error. Citry's development mode can warn about this
+      in the browser console, but the benchmark runs in the default
+      production mode.
     - a secret sent to the browser through `js_data()`: the page looks
-      right, but the secret is in what the browser receives. No
-      framework here reports this one, and in Next.js and Nuxt even
-      reading a server-only value in browser code puts it in the page
-      before an error appears.
+      right, but the secret is in what the browser receives. Citry
+      refuses a value wrapped in [`Secret`](/advanced/secrets/), but
+      the benchmark's secret is a plain string, which Citry can't tell
+      from any other text. No framework here reports this one, and in
+      Next.js and Nuxt even reading a server-only value in browser code
+      puts it in the page before an error appears.
 
 ??? "Why Next.js, Nuxt and Reflex come next"
 
@@ -222,24 +239,34 @@ under [Error benchmark apps](#frameworks).
 
 ### How we measured { #errors-how-we-measured }
 
-Citry was measured on 2026-11-16 and the other eleven frameworks on
-2026-10-21. Every framework's versions are pinned in its app's
-lockfile. Each app was checked with editor and command-line tools,
-then run in Chromium through the same clicks.
+Citry and Rusty + HTMX + Alpine were measured on 2026-11-25 and the
+other ten frameworks on 2026-10-21. Every framework's versions are
+pinned in its app's lockfile. Each app was checked with editor and
+command-line tools, then run in Chromium through the same clicks.
 
 ??? "Dates and versions"
 
-    - **When**: Citry on 2026-11-16, the other eleven frameworks on
-      2026-10-21.
-    - **Which Citry**: Citry 1.0.0, citry-lsp 1.0.0 (the editor
-      extension's language server) and citry-core 2.1.0, all installed
-      from PyPI. The 2026-10-21 run measured all twelve frameworks,
+    - **When**: Citry and Rusty + HTMX + Alpine on 2026-11-25, the
+      other ten frameworks on 2026-10-21.
+    - **Which Citry**: Citry 1.3.0, citry-lsp 1.0.1 (the editor
+      extension's language server) and citry-core 2.1.2, all installed
+      from PyPI. Every Citry result is the same as Citry 1.0.0's on
+      2026-11-16. The 2026-10-21 run measured all twelve frameworks,
       with Citry built from the repository before the 0.7.0 release;
-      the chart uses that run only for the other eleven.
-    - **The other eleven**: their cases and tools have not changed
-      since the 2026-10-21 run, apart from a newer certificate bundle
-      (certifi) in the ReactPy and Reflex apps, so the chart keeps
-      their results.
+      the chart uses that run only for the other ten.
+    - **Which Rusty**: Django Rusty Templates at commit `6d10c20`,
+      with the Django app's card templates: a base card has an empty
+      `{% block footer %}`, and the template the page includes fills
+      it through `{% extends %}`. A misspelled block name or a card
+      that leaves the block out therefore applies to Rusty, and both
+      are missed, as in the Django app.
+    - **The other ten**: the chart keeps their results from the
+      2026-10-21 run. Their cases and tools have not changed since,
+      apart from two updates in their lockfiles. The ReactPy and Reflex
+      apps have a newer certificate bundle (certifi). The Django, Tetra,
+      django-unicorn and django-components apps have Django 6.1.3, a
+      security release; the 2026-10-21 run measured them with
+      Django 6.1.1.
 
 ??? "The tools run for each framework"
 

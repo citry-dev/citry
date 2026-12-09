@@ -7,14 +7,16 @@ import hashlib
 import json
 import re
 from collections import defaultdict
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from html import escape
 from itertools import pairwise
 from typing import TYPE_CHECKING, Any, TypeAlias, TypeGuard, TypeVar, cast
 
+from citry._output_html import scan_output_html
 from citry._walk import Call, run
-from citry.assets import _TEMPLATE_CACHE
+from citry.assets import _TEMPLATE_CACHE, load_template
 from citry.attrs import (
     VueCodeError,
     _html_attr_identity,
@@ -26,12 +28,14 @@ from citry.attrs import (
 from citry.citry_element import _PreparedCallMetadata
 from citry.citry_render import (
     CitryRender,
+    OutsideSlotContentError,
     Placeholder,
     PreparedComponentBinding,
     RenderDecoration,
     RenderFrame,
     RenderPart,
     SimpleVueRecord,
+    simple_vue_called_components,
 )
 from citry.citry_template import CitryTemplate
 from citry.client_directives import ComponentTagClientBindingKind
@@ -40,6 +44,7 @@ from citry.components.mark import repeated_mark_name_error, validate_mark_name
 from citry.serialize import _REPEATED_RENDER_MESSAGE
 from citry.util.html import (
     _REFUSED_DYNAMIC_ELEMENT_TAGS,
+    FOREIGN_CONTENT_TAGS,
     Markup,
     decode_attribute_entities,
     decode_character_references,
@@ -61,8 +66,11 @@ from .capture import (
     PreparedTextValue,
     PreparedTrustedHtmlValue,
     PreparedVerbatimHtml,
+    StaticHtmlPlacementError,
     StaticRunOpening,
     UnsupportedPreparedView,
+    VueInsideStaticHtmlError,
+    VueSyntaxInStaticHtmlError,
     conflicting_attribute_targets,
     element_key_conflict_message,
     format_prepared_element_attrs,
@@ -97,6 +105,7 @@ from .direct import (
     DirectNestedTemplateRender,
     DirectProjectionRender,
     DirectPythonComponentRender,
+    DirectSlotRender,
 )
 from .json_data import (
     _copy_evaluated_json,
@@ -109,9 +118,16 @@ from .leaf_program import (
     LeafCallChildren,
     LeafProgramFragment,
     PreparedLeafProgram,
+    static_leaf_parts_with_children,
     typed_leaf_parts,
 )
-from .opaque_html import mark_opaque_html, opaque_html_record, reject_cross_boundary_html
+from .opaque_html import (
+    mark_opaque_html,
+    opaque_html_record,
+    reject_cross_boundary_html,
+    reject_noscript_in_opaque_html,
+    reject_script_in_opaque_html,
+)
 from .prepared import (
     PreparedMarker,
     PreparedOccurrence,
@@ -482,6 +498,46 @@ def _json_presence_attribute_map(values: Mapping[str, object]) -> dict[str, obje
     return {name: "" if (plain := _json_plain(value)) is True else plain for name, value in values.items()}
 
 
+# The output pieces, other than component and slot renders, that the Vue
+# writer below turns into template text or data. `Markup` is the trusted HTML
+# that a template compiled for static output (one with foreign spans) writes
+# for each `{{ }}`.
+_PREPARED_LEAF_PART_TYPES = (
+    PreparedSourceText,
+    PreparedVerbatimHtml,
+    PreparedStaticRun,
+    PreparedTextValue,
+    PreparedTrustedHtmlValue,
+    Markup,
+    PreparedLeafProgram,
+    PreparedElementOpen,
+    PreparedElementClose,
+    PreparedDynamicElementOpen,
+    PreparedDynamicElementClose,
+)
+# The insertion points the static serializer fills with asset tags. A Vue
+# view publishes its assets separately, so the writer skips them.
+_DEPENDENCY_PLACEHOLDER_KEYS = frozenset({"deps:css", "deps:js"})
+
+
+def is_prepared_leaf_part(part: object) -> bool:
+    """
+    Return whether the Vue writer accepts `part` as an output piece that is not a render.
+
+    The page writer, `_static_part_html` for the pieces it joins into a
+    static block, and the check an Events `Render` runs first all accept the
+    same pieces, so an event refuses no output that the page accepts, and
+    accepts none that the page refuses.
+    """
+    # A plain string is HTML that a template compiled for static output
+    # wrote; only the exact type is that, never a subclass from elsewhere.
+    return (
+        type(part) is str
+        or isinstance(part, _PREPARED_LEAF_PART_TYPES)
+        or (isinstance(part, Placeholder) and part.key in _DEPENDENCY_PLACEHOLDER_KEYS)
+    )
+
+
 def assemble_typed_render(
     render: CitryRender,
     *,
@@ -537,6 +593,10 @@ def assemble_typed_render(
     from citry.browser_render import _validate_template_context_names  # noqa: PLC0415
 
     _validate_template_context_names(template_context_names, "Prepared")
+    # The page and an Events render both assemble here, so this one check
+    # covers both: Vue syntax in a template whose output Vue inserts as a
+    # static block would do nothing, wherever the template sits in the tree.
+    _refuse_vue_in_static_templates(render)
     # One entry per occurrence, in the order the view lists them. A call run
     # whose rows one run object (``_NativeRun``) recorded has one entry, the
     # run itself, standing for all its rows at the place they start.
@@ -1933,6 +1993,7 @@ def assemble_typed_render(
                             f" compiles the contents instead, so they cannot hold {found}. {advice}"
                         )
                     return open_index
+                trusted_html: list[str] = []
                 html = _ignored_contents_html(
                     opening,
                     contents,
@@ -1940,6 +2001,7 @@ def assemble_typed_render(
                     label=label,
                     allowed=_V_PRE_CONTENTS_ALLOWED if v_pre else _IGNORED_CONTENTS_ALLOWED,
                     keep_vue_attributes=v_pre,
+                    trusted_html=trusted_html,
                 )
                 if v_pre and opening.tag.lower() in _LEADING_NEWLINE_TAGS:
                     # The browser drops one line break written straight after
@@ -1949,6 +2011,11 @@ def assemble_typed_render(
                     line_break = next((item for item in ("\r\n", "\n", "\r") if html.startswith(item)), "")
                     html = html.removeprefix(line_break)
                 reject_cross_boundary_html(html, origin=f"The HTML inside {label.removesuffix(',')}")
+                # The block is one record written in the template, so the
+                # browser cannot tell a Python value inside it from the
+                # author's HTML around it; refuse that value's <noscript> here.
+                for value_html in trusted_html:
+                    reject_noscript_in_opaque_html(value_html, origin="A Markup value (trusted HTML from Python)")
                 key = data_key("Opaque", opening.source, opening.span, data_owner_id)
                 projected_data_container("opaqueHtml")
                 opaque_values = data_values.setdefault("opaqueHtml", {})
@@ -1960,8 +2027,105 @@ def assemble_typed_render(
                 _append_opaque_html(output, key, "raw")
                 return close_index
 
-            # Parts before this index are a `#c-ignore` or `v-pre` element's
-            # contents, already written as one block of HTML.
+            def write_static_html_run(
+                output: _DefinitionFragment,
+                parts: Sequence[RenderPart],
+                start: int,
+                data_values: dict[str, object],
+                *,
+                at_root: bool,
+            ) -> int:
+                """
+                Write HTML that Citry did not compile as one static block; return the index after it.
+
+                A plain string part is HTML from a template compiled for
+                static output, such as one whose `{% %}` tags Django renders.
+                Vue must never read it as template source, so the string and
+                every following part that needs no Vue (more such strings,
+                `Markup`, static components) are joined and sent as data,
+                which the browser inserts as one static block. A part that
+                needs Vue ends the block and is walked as usual, so the block
+                must be a complete fragment on its own.
+                """
+                # Vue syntax that an author wrote in the template of this
+                # HTML was refused before the walk began, in
+                # `_refuse_vue_in_static_templates`.
+                flattened_render_ids: list[str] = []
+                pieces = [cast("str", parts[start])]
+                end = start + 1
+                while end < len(parts):
+                    # Ids are kept only once the whole part joins the block.
+                    part_ids: list[str] = []
+                    try:
+                        pieces.append(_static_part_html(parts[end], part_ids))
+                    except _NeedsVue:
+                        break
+                    flattened_render_ids.extend(part_ids)
+                    end += 1
+                html = "".join(pieces)
+                if any(tag in FOREIGN_CONTENT_TAGS for tag in element_stack):
+                    raise StaticHtmlPlacementError(
+                        f"{_STATIC_HTML_ORIGIN} cannot sit inside <svg> or <math> in an interactive component,"
+                        " because Vue inserts it with the HTML parser. Render the whole <svg> element in that"
+                        " HTML, or write the SVG or MathML markup in a Citry template."
+                    )
+                parent_tag = element_stack[-1] if element_stack else None
+                if parent_tag in _TEXT_ONLY_TAGS:
+                    raise StaticHtmlPlacementError(
+                        f"{_STATIC_HTML_ORIGIN} cannot sit inside <{parent_tag}> in an interactive component,"
+                        f" because <{parent_tag}> holds text, not HTML. Pass the text as a value instead."
+                    )
+                if not flattened_render_ids and not html.strip(_HTML_WHITESPACE):
+                    # Whitespace alone cannot carry Vue syntax, so it is
+                    # written as template text, where Vue's compiler drops
+                    # or condenses it exactly as it does the whitespace an
+                    # author writes between two tags. A text value there
+                    # would add a text node that keeps the page from
+                    # hydrating when it sits at the app's root.
+                    output.append(html)
+                    return end
+                if "<" not in html and not flattened_render_ids:
+                    # Plain text, such as a translated word or the line
+                    # breaks between two components, becomes a text value,
+                    # as a `Markup` value without tags does.
+                    key = data_key("Text", html, (0, len(html.encode())), data_owner_id)
+                    data_values[key] = decode_character_references(html)
+                    _append_text_binding(output, key)
+                    return end
+                try:
+                    reject_cross_boundary_html(html, origin=_STATIC_HTML_ORIGIN)
+                except ValueError as error:
+                    # A block that stops at a part that needs Vue is usually
+                    # incomplete because that part sits inside one of the
+                    # HTML's elements. A block that ran to the end of the
+                    # parts is simply incomplete.
+                    if end == len(parts):
+                        raise
+                    raise _vue_inside_static_html_error(parts[end], html) from error
+                reject_noscript_in_opaque_html(html, origin=_STATIC_HTML_ORIGIN)
+                reject_script_in_opaque_html(html, origin=_STATIC_HTML_ORIGIN)
+                html = mark_opaque_html(html, root_markers if at_root else ())
+                # A static component inside the block has no Vue occurrence,
+                # so its stylesheets load with the component whose template
+                # holds the block.
+                for render_id in flattened_render_ids:
+                    render_to_occurrence.setdefault(render_id, definition_owner_id)
+                key = data_key("Opaque", html, (0, len(html.encode())), data_owner_id)
+                projected_data_container("opaqueHtml")
+                opaque_values = data_values.setdefault("opaqueHtml", {})
+                if type(opaque_values) is not dict:
+                    raise AssertionError("prepared opaqueHtml container changed type")
+                record = opaque_html_record(html)
+                if opaque_values.setdefault(key, record) != record:
+                    raise UnsupportedPreparedView("one prepared opaque HTML site produced conflicting bytes")
+                # "markup" makes the browser check the block again, as it
+                # checks a `Markup` value, since data can reach this HTML.
+                _append_opaque_html(output, key, "markup")
+                return end
+
+            # Parts before this index are already written as one block of
+            # HTML: a `#c-ignore` or `v-pre` element's contents, or a run of
+            # HTML that Citry did not compile.
             ignored_contents_end = 0
             # The indexes of the closes that end the `v-pre` elements this walk
             # opened and left to Vue, innermost last.
@@ -2948,20 +3112,26 @@ def assemble_typed_render(
                         }
                     )
                     continue
+                # Every render kind is handled above. The rest of the part
+                # kinds this writer accepts are decided by the same function
+                # that checks an Events render first, so the two agree.
+                if not is_prepared_leaf_part(part):
+                    raise UnsupportedPreparedView(f"unsupported typed render part: {type(part).__name__}")
                 if isinstance(part, PreparedSourceText):
                     # Static text may meet the next part's `{` across a Citry tag.
                     output.append(_guard_template_braces(part.text))
                     continue
                 if isinstance(part, PreparedVerbatimHtml):
                     parent_tag = element_stack[-1] if element_stack else None
-                    if any(tag in {"svg", "math"} for tag in element_stack):
-                        raise UnsupportedPreparedView(
+                    # The same tags as the `<c-element>` body check (`FOREIGN_CONTENT_TAGS`).
+                    if any(tag in FOREIGN_CONTENT_TAGS for tag in element_stack):
+                        raise StaticHtmlPlacementError(
                             "<c-raw> cannot sit inside <svg> or <math> in an interactive component, because Vue"
                             " inserts its HTML with the HTML parser. Move the <c-raw> block outside, or write the"
                             " SVG or MathML markup directly in the template."
                         )
                     if parent_tag in {"script", "style", "textarea", "title"}:
-                        raise UnsupportedPreparedView(
+                        raise StaticHtmlPlacementError(
                             f"<c-raw> cannot sit inside <{parent_tag}> in an interactive component, because"
                             f" <{parent_tag}> holds text, not HTML. Write the text directly inside <{parent_tag}>."
                         )
@@ -3067,14 +3237,15 @@ def assemble_typed_render(
                 if isinstance(part, (PreparedTrustedHtmlValue, Markup)):
                     serialized = part.html if isinstance(part, PreparedTrustedHtmlValue) else str(part)
                     parent_tag = element_stack[-1] if element_stack else None
-                    if any(tag in {"svg", "math"} for tag in element_stack):
-                        raise UnsupportedPreparedView(
+                    # The same tags as the `<c-element>` body check (`FOREIGN_CONTENT_TAGS`).
+                    if any(tag in FOREIGN_CONTENT_TAGS for tag in element_stack):
+                        raise StaticHtmlPlacementError(
                             "A Markup value (trusted HTML from Python) cannot sit inside <svg> or <math> in an"
                             " interactive component, because Vue inserts it with the HTML parser. Write the SVG or"
                             " MathML markup in the template, or render the whole <svg> element from the value."
                         )
                     if parent_tag in {"script", "style", "textarea", "title"}:
-                        raise UnsupportedPreparedView(
+                        raise StaticHtmlPlacementError(
                             f"A Markup value (trusted HTML from Python) cannot sit inside <{parent_tag}> in an"
                             f" interactive component, because <{parent_tag}> holds text, not HTML. Pass a plain"
                             " string instead."
@@ -3088,6 +3259,7 @@ def assemble_typed_render(
                         _append_text_binding(output, key)
                         continue
                     reject_cross_boundary_html(serialized, origin="A Markup value (trusted HTML from Python)")
+                    reject_noscript_in_opaque_html(serialized, origin="A Markup value (trusted HTML from Python)")
                     html = mark_opaque_html(
                         serialized,
                         root_markers if project_root_markers and dom_depth == 0 else (),
@@ -3567,11 +3739,18 @@ def assemble_typed_render(
                     element_keys.pop()
                     dom_depth -= 1
                     continue
-                if isinstance(part, Placeholder) and part.key in {"deps:css", "deps:js"}:
+                if isinstance(part, Placeholder) and part.key in _DEPENDENCY_PLACEHOLDER_KEYS:
                     continue
-                if part == "" and type(part) is str:
+                if type(part) is str:
+                    if part == "":
+                        continue
+                    ignored_contents_end = write_static_html_run(
+                        output, parts, part_index, data_values, at_root=project_root_markers and dom_depth == 0
+                    )
                     continue
-                raise UnsupportedPreparedView(f"unsupported typed render part: {type(part).__name__}")
+                # `is_prepared_leaf_part` accepted the part, so a missing
+                # branch above is a bug in this writer, not in the render.
+                raise AssertionError(f"accepted typed render part has no writer: {type(part).__name__}")
             if dynamic_stack:
                 raise UnsupportedPreparedView("dynamic element opening has no close")
             if projected_keys is not None and projected_containers is not None:
@@ -3958,7 +4137,14 @@ def _stable_owner(render_id: str | None, owners: Mapping[str, str]) -> str | Non
         return None
     owner = owners.get(render_id)
     if owner is None:
-        raise UnsupportedPreparedView("ownership record refers to an unprepared occurrence")
+        # Every component the serialized render holds is prepared, so a
+        # missing owner wrote slot content from outside that render: the
+        # render is a child serialized on its own, and Vue cannot give the
+        # slot content an owner inside the new app.
+        raise OutsideSlotContentError(
+            "This render holds slot content that a component outside it wrote, so it cannot be "
+            "serialized on its own as a Vue app. Serialize the component that wrote the slot content instead."
+        )
     return owner
 
 
@@ -4531,6 +4717,96 @@ def _directive_element_label(part: PreparedElementOpen, directive: str) -> str:
 # Elements whose contents are text, where a block of HTML cannot sit.
 _TEXT_ONLY_TAGS = frozenset({"script", "style", "textarea", "title"})
 
+# The characters the HTML parser treats as whitespace between tags.
+_HTML_WHITESPACE = " \t\n\r\f"
+
+# How error messages name a block of HTML that Citry did not compile.
+_STATIC_HTML_ORIGIN = (
+    "HTML that Citry did not compile (such as the output of a template whose {% %} tags Django renders)"
+)
+
+
+def _component_needing_vue(part: RenderPart) -> tuple[str | None, bool]:
+    """
+    Name the first component inside `part` that needs Vue, and say whether a render that is not a component wraps it.
+
+    A block tag of another engine, such as Django's `{% if %}`, or a
+    `<c-for>` loop in a template compiled for static output, hands its
+    output on as one render that is not a component, so the component that
+    needs Vue sits somewhere inside it. Returns `(None, False)` when no
+    component inside needs Vue, such as for an element with an Events
+    binding.
+    """
+    if type(part) is SimpleVueRecord:
+        return part.component_class.__name__, False
+    if not isinstance(part, CitryRender):
+        return None, False
+    if part.frame.is_component_root and part.context.component is not None:
+        return type(part.context.component).__name__, False
+    # Nested bodies use a stack of part iterators, so the first component in
+    # document order is found without Python recursion.
+    pending: list[Iterator[RenderPart]] = [iter((part,))]
+    while pending:
+        item = next(pending[-1], _END_OF_PARTS)
+        if item is _END_OF_PARTS:
+            pending.pop()
+            continue
+        if type(item) is SimpleVueRecord:
+            return item.component_class.__name__, item is not part
+        if not isinstance(item, CitryRender):
+            continue
+        component = item.context.component
+        if item.frame.is_component_root and component is not None:
+            # The same test that ended the block: a component that
+            # `_static_part_html` can write joins the block whole.
+            try:
+                _static_part_html(item, [])
+            except _NeedsVue:
+                return type(component).__name__, True
+            except UnsupportedPreparedView:
+                pass
+            continue
+        pending.append(iter(item.parts))
+    return None, False
+
+
+def _vue_inside_static_html_error(neighbor: RenderPart, html: str) -> VueInsideStaticHtmlError:
+    """
+    Describe the part that needs Vue and ended an incomplete block of HTML that Citry did not compile.
+
+    The block stopped at `neighbor` and leaves an element open, so the
+    neighbor sits inside one of the block's elements.
+    """
+    name, wrapped = _component_needing_vue(neighbor)
+    preview = html if len(html) <= 80 else f"{html[:77]}..."
+    if name is None:
+        msg = (
+            f"A part that needs Vue, such as an element with an Events binding, sits inside an element of"
+            f" {_STATIC_HTML_ORIGIN}, next to {preview!r}. Inside an interactive component, Vue inserts that"
+            " HTML as static blocks that it does not compile, so it cannot place that part inside one of"
+            " their elements. Write the elements around the part in a Citry template without foreign spans"
+            " (use <c-if> and <c-for> for conditions and loops)."
+        )
+    elif wrapped:
+        msg = (
+            f"The component {name}, which needs Vue, sits inside an element of {_STATIC_HTML_ORIGIN}, inside"
+            f" a block that wraps it, such as a Django {{% if %}} block or a <c-for> loop, next to {preview!r}."
+            " Inside an interactive component, Vue inserts that HTML as static blocks that it does not"
+            f" compile, so it cannot place {name} inside one of their elements, even inside a block. Move"
+            f" {name} out of the element, or write the element and the tags around {name} in Citry syntax"
+            " (<c-if> and <c-for> for conditions and loops) in a template without foreign spans."
+        )
+    else:
+        msg = (
+            f"The component {name}, which needs Vue, sits inside an element of {_STATIC_HTML_ORIGIN}, next to"
+            f" {preview!r}. Inside an interactive component, Vue inserts that HTML as static blocks that it"
+            " does not compile, so it cannot place a component inside one of their elements. Write the"
+            " elements around the component in a Citry template (use <c-if> and <c-for> for conditions and"
+            " loops), or make the component its own Vue app."
+        )
+    return VueInsideStaticHtmlError(msg, component_name=name)
+
+
 # Elements after whose start tag the HTML parser drops one newline.
 _LEADING_NEWLINE_TAGS = frozenset({"pre", "listing"})
 
@@ -4906,9 +5182,13 @@ def _ignored_contents_html(
     label: str | None = None,
     allowed: str = _IGNORED_CONTENTS_ALLOWED,
     keep_vue_attributes: bool = False,
+    trusted_html: list[str] | None = None,
 ) -> str:
     """
     Write a `#c-ignore` or `v-pre` element's contents as the HTML the server renders.
+
+    Each `Markup` value written into the contents is also appended to
+    `trusted_html`, when given, so the caller can check it on its own.
 
     The contents are written like the static serializer writes them, and
     Vue inserts them as HTML without building nodes for them, so anything
@@ -4961,10 +5241,11 @@ def _ignored_contents_html(
                     # The helper is an internal name, so describe what it does.
                     raise reject("a value that the browser fills in")
                 out.append(escape_to_str(part.value))
-            elif isinstance(part, PreparedTrustedHtmlValue):
-                out.append(part.html)
-            elif isinstance(part, Markup):
-                out.append(str(part))
+            elif isinstance(part, (PreparedTrustedHtmlValue, Markup)):
+                html = part.html if isinstance(part, PreparedTrustedHtmlValue) else str(part)
+                if trusted_html is not None:
+                    trusted_html.append(html)
+                out.append(html)
             elif isinstance(part, PreparedVerbatimHtml):
                 out.append(part.html)
             elif isinstance(part, PreparedElementOpen):
@@ -5048,6 +5329,229 @@ def _ignored_contents_html(
                 raise reject(f"content that needs Vue to render it ({type(part).__name__})")
 
     visit(parts)
+    return "".join(out)
+
+
+# A template's source and spans do not change once it is compiled, so each
+# template is read once, not once per render that reaches a Vue app.
+@lru_cache(maxsize=256)
+def _vue_attribute_in_template_source(source: str, spans: tuple[tuple[int, int], ...]) -> str | None:
+    """
+    Return the first Vue attribute an author wrote on an HTML element of a template, or ``None``.
+
+    The foreign spans are blanked first, so only what the template author
+    wrote is read, never what the other engine writes there at render time.
+    """
+    encoded = bytearray(source.encode())
+    for start, end in spans:
+        encoded[start:end] = b" " * (end - start)
+    for element in scan_output_html(encoded.decode(errors="replace")).elements:
+        tag = element.start_tag.name.content
+        # A `<c-*>` tag is Citry's own and never reaches the browser.
+        if tag.casefold().startswith("c-"):
+            continue
+        for attr in element.start_tag.attrs:
+            if is_vue_directive_name(attr.key.content):
+                return f"{attr.key.content!r} on <{tag}>"
+    return None
+
+
+def _refuse_vue_in_static_templates(render: CitryRender) -> None:
+    """
+    Refuse every template compiled for static output in a Vue app's tree whose author wrote Vue attributes.
+
+    Such a template's output becomes a static block that Vue never
+    compiles, so `@click` or `:title` there would silently do nothing. Each
+    render keeps the template it ran (`CitryContext.template_record`), so
+    this reads the template a render actually used: a component's own
+    template, a fill written in it, a transparent component's template, and
+    the template passed to `Citry.render_template()`, which its private root
+    component does not own.
+    """
+    pending: list[CitryRender] = [render]
+    seen_renders: set[int] = set()
+    seen_templates: set[int] = set()
+    while pending:
+        current = pending.pop()
+        if id(current) in seen_renders:
+            continue
+        seen_renders.add(id(current))
+        template = current.context.template_record
+        component = current.context.component
+        if template is None and current.frame.is_component_root and component is not None:
+            # The root frame of a render replayed from the cache keeps its
+            # component but not the compiled record, so read the class's
+            # template. (Output of a template with foreign spans is never
+            # stored in the cache, so this only checks a cached component.)
+            template = load_template(type(component))
+        if template is not None and id(template) not in seen_templates:
+            seen_templates.add(id(template))
+            _refuse_vue_in_static_template(template, component)
+        for part in current.parts:
+            if isinstance(part, CitryRender):
+                pending.append(part)
+            elif type(part) is SimpleVueRecord and part.call_children is not None:
+                pending.extend(
+                    called for called in simple_vue_called_components(part) if isinstance(called, CitryRender)
+                )
+
+
+def _refuse_vue_in_static_template(template: CitryTemplate, component: object | None) -> None:
+    """Refuse one template with foreign spans whose author wrote a Vue attribute on an HTML element."""
+    if not template.foreign_spans:
+        return
+    spans = tuple((span.start_byte, span.end_byte) for span in template.foreign_spans)
+    found = _vue_attribute_in_template_source(template.source, spans)
+    if found is None:
+        return
+    # A template passed to `render_template()` belongs to Citry's private
+    # root component, whose name the author never wrote, so name the
+    # template by where it came from instead.
+    component_name = type(component).__name__ if component is not None and template.kind != "standalone" else None
+    who = component_name if component_name is not None else f"The template {template.origin}"
+    msg = (
+        f"{who} has Vue syntax ({found}) in a template with foreign spans (tags that"
+        " another template engine, such as Django, renders), inside an interactive component. Citry writes"
+        " such a template as static HTML that Vue does not compile, so the attribute would stay a plain"
+        " attribute that does nothing in Vue. Compute the foreign values in template_data() so the template"
+        " has no foreign spans, or move the Vue syntax into a component whose template has none. For a"
+        " library such as Alpine.js, write the long form (x-on:click, x-bind:class), which Vue does not read."
+    )
+    raise VueSyntaxInStaticHtmlError(msg, component_name=component_name, syntax=found)
+
+
+class _NeedsVue(Exception):
+    """Raised inside `_static_part_html` when a part needs Vue, so it cannot join a block of static HTML."""
+
+
+def _static_part_html(part: RenderPart, flattened_render_ids: list[str]) -> str:
+    """
+    Return the HTML the static serializer writes for one part that needs no Vue.
+
+    A component render inside the part keeps its root markers, as it does on a
+    static page, and its render id is appended to `flattened_render_ids`, so
+    the caller can make its stylesheets load with the block that holds it.
+
+    Raises `_NeedsVue` for anything that needs Vue to render or run: a
+    component that `CitryRender.needs_browser_runtime()` reports, a Vue or
+    Events binding, or a part this writer does not know.
+    """
+    from citry._simple_runtime import SimpleRender  # noqa: PLC0415
+
+    # The check walks the whole subtree once, so it runs only for the part
+    # the run collector asks about, not again for each nested render.
+    if isinstance(part, CitryRender) and part.needs_browser_runtime():
+        raise _NeedsVue
+    out: list[str] = []
+    # Each open component render keeps where its HTML starts in `out` and
+    # the markers its root elements get once its HTML is complete.
+    open_components: list[tuple[int, tuple[tuple[str, object], ...]]] = []
+    # Nested bodies use a stack of part iterators, so a deep template uses no
+    # more Python frames than a shallow one.
+    pending: list[Iterator[RenderPart] | None] = [iter((part,))]
+    while pending:
+        current = pending[-1]
+        if current is None:
+            # The end of a component render: mark its root elements now that
+            # its whole HTML is known.
+            pending.pop()
+            start, markers = open_components.pop()
+            html = "".join(out[start:])
+            del out[start:]
+            if markers and html:
+                try:
+                    out.append(mark_opaque_html(html, markers))
+                except ValueError as error:
+                    raise UnsupportedPreparedView(str(error)) from error
+            else:
+                out.append(html)
+            continue
+        item = next(current, _END_OF_PARTS)
+        if item is _END_OF_PARTS:
+            pending.pop()
+            continue
+        if type(item) is str or isinstance(item, Markup):
+            # A plain string is HTML that a template compiled for static
+            # output wrote, and `Markup` is trusted HTML: both are written as
+            # is. Only these two, the same as `is_prepared_leaf_part`, so a
+            # `str` subclass from elsewhere is refused here as on its own.
+            out.append(item)
+        elif isinstance(item, PreparedSourceText):
+            out.append(item.text)
+        elif isinstance(item, PreparedStaticRun):
+            out.append(item.html)
+        elif isinstance(item, PreparedTextValue):
+            if item.browser_binding is not None:
+                raise _NeedsVue
+            out.append(escape_to_str(item.value))
+        elif isinstance(item, (PreparedTrustedHtmlValue, PreparedVerbatimHtml)):
+            out.append(item.html)
+        elif isinstance(item, PreparedElementOpen):
+            if (
+                any(attr.origin == "source" and is_vue_directive_name(attr.name) for attr in item.attrs)
+                or item.event_bindings
+                or item.poll_bindings
+                or item.control_bindings
+                or item.browser_bindings
+                or item.runtime_event_bindings
+                or item.runtime_poll_bindings
+                or item.runtime_events_candidate
+                or is_ignored_element_open(item)
+            ):
+                raise _NeedsVue
+            rendered = format_prepared_element_attrs(item)
+            suffix = "" if not rendered else " " + " ".join(rendered)
+            ending = "/>" if item.is_void and item.is_self_closing else ">"
+            out.append(f"<{item.tag}{suffix}{ending}")
+        elif isinstance(item, (PreparedElementClose, PreparedDynamicElementClose)):
+            out.append(f"</{item.tag}>")
+        elif isinstance(item, PreparedDynamicElementOpen):
+            if (
+                item.event_bindings
+                or item.poll_bindings
+                or item.control_bindings
+                or item.runtime_event_bindings
+                or item.runtime_poll_bindings
+            ):
+                raise _NeedsVue
+            formatted = str(format_attrs(item.attrs))
+            # Match the page serializer: a selected void tag stays compact.
+            out.append(f"<{item.tag}{' ' + formatted if formatted else ''}{'/>' if item.is_void else '>'}")
+        elif isinstance(item, PreparedLeafProgram):
+            if item.fragment.browser_requirements or item.call_children is not None:
+                raise _NeedsVue
+            # With no called children a leaf writes only strings.
+            pending.append(iter(cast("list[RenderPart]", static_leaf_parts_with_children(item))))
+        elif isinstance(item, Placeholder) and item.key in {"deps:css", "deps:js"}:
+            # `<c-js />` and `<c-css />` write nothing inside a component.
+            continue
+        elif type(item) in {
+            CitryRender,
+            SimpleRender,
+            DirectProjectionRender,
+            DirectSlotRender,
+            DirectNestedTemplateRender,
+        }:
+            render = cast("CitryRender", item)
+            frame = render.frame
+            if frame.is_component_root and frame.render_id is not None:
+                component = render.context.component
+                if getattr(component, "_citry_mark_name", None) is not None:
+                    # An Events `Render` finds a `<c-mark>` by its Vue
+                    # occurrence, which a static block does not have.
+                    raise _NeedsVue
+                # A component inside the block has no Vue occurrence of its
+                # own, so its markers are written here, as the static
+                # serializer writes them.
+                flattened_render_ids.append(frame.render_id)
+                markers = _prepared_root_markers((*frame.root_markers, *render.context._get_root_markers()))
+                open_components.append((len(out), markers))
+                pending.append(None)
+            pending.append(iter(render.parts))
+        else:
+            # A `simple='vue'` record, a call run, a decoration, or anything
+            # new: the ordinary walk knows how to write it.
+            raise _NeedsVue
     return "".join(out)
 
 

@@ -45,7 +45,7 @@ from citry.nodes import (
     _validate_introduced_variables,
 )
 from citry.util import html as _html_module
-from citry.util.html import escape_to_str, script_json
+from citry.util.html import escape_attribute_value, escape_to_str, exact_str, script_json
 
 from . import native_render as _native_render
 from .capture import (
@@ -489,6 +489,8 @@ def _simple_json_fixed_attrs(operation: _Open) -> tuple[tuple[str, ExprHtmlAttr]
         # A `c-v-if`-style attribute must reach the ordinary resolver, which
         # raises VueCodeError for it; this direct evaluator would skip that.
         or node._vue_code_attr_key is not None
+        # So must a `c-ref`, which the ordinary resolver refuses.
+        or node._vue_ref_attr_key is not None
         or node._static_prepared is not None
         or node._has_spread
         or node._event_bindings
@@ -1051,7 +1053,7 @@ def _row_plain_attr(name: str, value: object) -> str | None:
         return ""
     if value is True:
         return escape_to_str(name)
-    return f'{escape_to_str(name)}="{escape_to_str(value)}"'
+    return f'{escape_to_str(name)}="{escape_attribute_value(value)}"'
 
 
 def _row_formatted_attrs(
@@ -1177,6 +1179,7 @@ def _default_row_formatting() -> bool:
     """
     return (
         escape_to_str is _html_module._DEFAULT_ESCAPE_TO_STR
+        and escape_attribute_value is _html_module._DEFAULT_ESCAPE_ATTRIBUTE_VALUE
         and format_attrs is _DEFAULT_ROW_FORMAT_ATTRS
         and _has_default_attr_formatting(_format_resolved_attrs_to_str)
         and _html_module._escape_to_str_impl is _html_module._DEFAULT_ESCAPE_TO_STR_IMPL
@@ -1834,13 +1837,14 @@ class _SimpleJsonCodegen:
                     lines.append(f"{pad}    {kwargs_name}[{input_name!r}] = {value_code}")
                 lines.append(f"{pad}    {key_name} = None")
                 if simple.expression is not None:
-                    # Exactly None opts out of a key, as in ComponentNode.render.
+                    # Exactly None opts out of a key, and the key text is an
+                    # exact str, as in ComponentNode.render.
                     lines.extend(
                         (
                             f"{pad}    {key_name} = _const_value("
                             f"{self._expr(simple.expression, local_names=local_names)})",
                             f"{pad}    if {key_name} is not None:",
-                            f"{pad}        {key_name} = str({key_name})",
+                            f"{pad}        {key_name} = _exact_str(str({key_name}))",
                         )
                     )
                 lines.extend(
@@ -1922,6 +1926,7 @@ class _SimpleJsonCodegen:
             "_ConstMapping": _ConstMapping,
             "_Const": Const,
             "_const_value": const_value,
+            "_exact_str": exact_str,
             "_VALUE_CONTEXT": _VALUE_CONTEXT,
             "_attach_error": _attach_error,
             "_evaluate": _evaluate,
@@ -2116,7 +2121,8 @@ class _RowHtmlWriterCodegen:
                         f"{pad}elif {value} is not None and {value} is not False:",
                         # Strings and floats always format; other values go
                         # through a helper, and its None drops the row HTML.
-                        f"{pad}    row_html.append({' ' + name + '=' + chr(34)!r} + _escape_to_str({value}) + '\"'"
+                        f"{pad}    row_html.append({' ' + name + '=' + chr(34)!r}"
+                        f" + _escape_attribute_value({value}) + '\"'"
                         f" if type({value}) in (str, float)"
                         f" else _row_int_attr({' ' + name + '=' + chr(34)!r}, {value}))",
                     )
@@ -2133,6 +2139,7 @@ class _RowHtmlWriterCodegen:
         namespace: dict[str, object] = {
             **self.namespace,
             "_escape_to_str": escape_to_str,
+            "_escape_attribute_value": escape_attribute_value,
             "_row_open_html": _row_open_html,
             "_row_append_root_open": _row_append_root_open,
             "_row_int_attr": _row_int_attr,
@@ -3470,6 +3477,8 @@ def _fixed_attrs_plan(node: PreparedElementOpenNode, renderer: Node) -> tuple[tu
         # A `c-v-if`-style attribute must reach the ordinary resolver, which
         # raises VueCodeError for it; this direct evaluator would skip that.
         or node._vue_code_attr_key is not None
+        # So must a `c-ref`, which the ordinary resolver refuses.
+        or node._vue_ref_attr_key is not None
         or node._static_prepared is not None
         or node._has_spread
         or node._event_bindings
@@ -4369,6 +4378,12 @@ def static_leaf_parts_with_children(
     if value.cached_static_parts is not None and not preserve_dynamic_text:
         cached: list[str | RenderPart] = list(value.cached_static_parts)
         return cached
+    # A leaf replayed from the render cache keeps no operations to walk, only
+    # its stored parts. The stored typed parts keep each dynamic text value
+    # as its own part, which is what the serializer needs inside a textarea.
+    if preserve_dynamic_text and not value.operations and value.cached_typed_parts is not None:
+        typed: list[str | RenderPart | PreparedStaticText] = list(value.cached_typed_parts)
+        return typed
     output: list[str | RenderPart | PreparedStaticText] = []
     _materialize(
         value.operations,

@@ -95,10 +95,16 @@ only `same-origin` or `none`. This floor cannot be disabled by
 `csrf=False`.
 
 The Origin check is deliberately described as a cross-site request floor, not
-an exact origin comparison. Citry's current host-neutral request record does
-not carry the request scheme, so the implementation compares authority
-(`host[:port]`) rather than scheme, host, and port together. Host middleware
-remains responsible for its stronger origin policy.
+an exact origin comparison. It compares the authority (`host[:port]`), and
+compares the scheme in one direction only: when the host adapter (the code
+that turns the framework's request into a `RouteRequest`) reports the request
+as https (`RouteRequest.scheme`), an `Origin` that is not `https:` is refused
+with 403 `csrf_failed`, so a plain-http page on the same host cannot call the app. An http
+request accepts an `Origin` of either scheme, because behind a proxy that
+serves the site over https and passes plain http to the app, the app sees
+http while the browser's `Origin` is `https:`. An empty `scheme` (a
+hand-built request) skips the scheme comparison. Host middleware remains
+responsible for its stronger origin policy.
 
 ### 3.2 Host middleware
 
@@ -292,7 +298,12 @@ gave event calls their own `csrf` setting. Every browser plugin receives a
 `host` object
 from the core runtime. Its `host.csrfHeaders(url)` returns
 `{[header]: token}`, or `{}` when there is no token or when `url` is not on
-the page's origin (including a URL that cannot be parsed). The i18n plugin
+the page's origin (including a URL that cannot be parsed). `url` must be a
+string or a `URL` object from the page's own window. Any other value, such
+as a `Request` or a `URL` created in another frame, returns `{}`, because
+turning it into text would not give the address the request goes to (a
+`Request` becomes `[object Request]`, which reads as a path on the page's
+own origin). The i18n plugin
 adds those headers to its message request. No extension reads another
 extension's browser state.
 

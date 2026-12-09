@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 import re
 from copy import copy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -30,6 +30,7 @@ from citry.assets import HasHtml
 from citry.citry_render import CitryRender, selected_render_ids
 from citry.ext.dependencies.routes import SHARED_RUNTIME, asset_content_type, script_url
 from citry.ext.dependencies.scripts import (
+    _store_css_data_stylesheet,
     cache_asset,
     cache_component_css,
     cache_component_js,
@@ -37,9 +38,11 @@ from citry.ext.dependencies.scripts import (
     get_component_script,
     get_script,
     has_component_asset,
+    servable_asset_extension,
     uses_component,
 )
 from citry.ext.dependencies.types import Dependency, Script, Style
+from citry.util._tag_scan import scan_document_tags
 from citry.util.html import Markup, script_json
 
 if TYPE_CHECKING:
@@ -62,6 +65,15 @@ VUE_RUNTIME_REQUIRED_KEY = "vue_runtime_required"
 _VUE_RUNTIME_SCRIPT_KEY = "_citry_vue_managed_runtime_script"
 VUE_FRAGMENT_MOUNT_KEY = "vue_fragment_mount"
 VUE_DEPENDENCIES_PREPARED_KEY = "vue_dependencies_prepared"
+# Set by serialize for deps_position="separate": a SeparateAssets holding the
+# per-call random value in the comments that wrap each tag, so the serializer
+# can cut the tags out of the finished page and return them grouped (see
+# mark_separate_asset).
+SEPARATE_ASSETS_KEY = "_citry_separate_assets"
+# The groups deps_position="separate" returns, as SerializedRender fields
+# named "<group>_assets": tags every Vue app on a page shares, tags of one
+# Vue app, and every other tag.
+SEPARATE_ASSET_GROUPS: tuple[Literal["runtime", "app", "component"], ...] = ("runtime", "app", "component")
 
 # The context.extra keys that one serialize() call writes for its own later
 # steps: the Vue serialization step and this emitter record them, and the
@@ -77,7 +89,94 @@ SERIALIZATION_NOTE_KEYS: tuple[str, ...] = (
     _VUE_RUNTIME_SCRIPT_KEY,
     VUE_FRAGMENT_MOUNT_KEY,
     "_vue_style_app_id",
+    SEPARATE_ASSETS_KEY,
 )
+
+
+@dataclass(slots=True)
+class SeparateAssets:
+    """
+    One serialize call's notes for ``deps_position="separate"``.
+
+    ``token`` is the random value in the comments that wrap each tag.
+    ``owners`` holds, for each wrapped tag in the order it was wrapped, the
+    component class ids Citry's dependency records name for it and whether
+    it carries one render's data. A wrapper comment carries only its tag's
+    position in ``owners``, so the serializer never reads an owner from
+    the tag's text.
+    """
+
+    token: str
+    owners: list[tuple[tuple[str, ...], bool]] = field(default_factory=list)
+
+
+def separate_assets_token(context: CitryContext) -> SeparateAssets | None:
+    """Return this serialize call's notes when it uses deps_position='separate'."""
+    notes = context.extra.get(SEPARATE_ASSETS_KEY)
+    return notes if type(notes) is SeparateAssets else None
+
+
+def mark_separate_asset(
+    notes: SeparateAssets,
+    group: Literal["runtime", "app", "component"],
+    kind: Literal["css", "js"],
+    tag: str,
+    *,
+    class_ids: tuple[str, ...] = (),
+    instance: bool = False,
+) -> str:
+    """
+    Wrap one finished tag so the serializer can cut it out later.
+
+    The tag stays in the page through every later step (the Vue host
+    checks, the nonce and integrity pass, the CSP and JavaScript checks),
+    exactly where ``"smart"`` would put it, and only then is removed.
+    ``class_ids`` and ``instance`` fill the fields of the tag's
+    ``SerializedAssetEntry``.
+    """
+    index = len(notes.owners)
+    # Every tag of one Vue app belongs to that app alone (its stylesheets
+    # name the app, and its data and start script differ per render).
+    notes.owners.append((class_ids, instance or group == "app"))
+    return f"<!--citry-asset:{notes.token}:{group}:{kind}:{index}-->{tag}<!--/citry-asset:{notes.token}-->"
+
+
+def separate_asset_pattern(token: str) -> re.Pattern[str]:
+    """Match one tag wrapped by mark_separate_asset with this call's value."""
+    # The value is hex, so it needs no escaping inside the pattern.
+    return re.compile(
+        rf"<!--citry-asset:{token}:(runtime|app|component):(css|js):([0-9]+)-->(.*?)<!--/citry-asset:{token}-->",
+        re.DOTALL,
+    )
+
+
+def _asset_owner(dep: Dependency, class_owners: Mapping[Dependency, dict[str, None]]) -> dict[str, Any]:
+    """
+    Return the ``mark_separate_asset`` owner arguments for one dependency.
+
+    The class ids come from the records that listed this dependency. A tag
+    that an ``on_dependencies`` hook added or rebuilt is in no record, so its
+    own ``origin_class_id`` names its component, if the hook set one.
+    """
+    owners = class_owners.get(dep)
+    if owners:
+        return {
+            "class_ids": tuple(owners),
+            # A css_data() stylesheet holds one instance's values; every
+            # other recorded tag is the class's own and the same each render.
+            "instance": dep.kind == "variables",
+        }
+    # No record proves this tag is the same on every render: a hook may have
+    # built it from request data. Code that bundles tags reads instance=False
+    # as safe to share, so an unknown tag must not claim it.
+    return {"class_ids": (dep.origin_class_id,) if dep.origin_class_id else (), "instance": True}
+
+
+def _style_asset_group(style: Dependency) -> Literal["app", "component"]:
+    # A stylesheet that names its Vue app belongs to that app alone: the
+    # browser runtime adopts a served link only for the app it names.
+    return "app" if "data-citry-vue-style-app" in style.attrs else "component"
+
 
 # The Placeholder keys the <c-js> / <c-css> built-ins render. The serializer
 # makes each occurrence unique by appending a counter and private
@@ -240,6 +339,10 @@ def emit_dependencies(
     # and work under both.
     with_client_js = ctx.deps_strategy == "document"
     vue_runtime_required = with_client_js and ctx.context.extra.get(VUE_RUNTIME_REQUIRED_KEY) is True
+    # With "separate", record which component classes listed each tag, so
+    # the returned entries name them. Other positions skip this work.
+    separate = separate_assets_token(ctx.context)
+    class_owners: dict[Dependency, dict[str, None]] = {}
     if ctx.context.extra.get(VUE_DEPENDENCIES_PREPARED_KEY) is True:
         # The Vue producer (_vue/events.py) already resolved these records
         # while it built the app's asset list, running each instance's
@@ -258,6 +361,7 @@ def emit_dependencies(
             with_client_js=with_client_js,
             script_security=script_security,
             captures=ctx.context.extra.get(EXTRA_KEY),
+            class_owners=class_owners if separate is not None else None,
         )
         scripts, styles = resolved.scripts, resolved.styles
         has_component_calls = resolved.has_component_calls
@@ -313,13 +417,38 @@ def emit_dependencies(
     else:
         ctx.context.extra.pop(_VUE_RUNTIME_SCRIPT_KEY, None)
 
-    js_html = "".join(
-        str(script.render()) if script_security is None else script_security.render(script)
-        for script in [*core_scripts, *scripts]
-    )
-    css_html = "".join(
-        str(style.render()) if script_security is None else script_security.render_style(style) for style in styles
-    )
+    if separate is None:
+        js_html = "".join(
+            str(script.render()) if script_security is None else script_security.render(script)
+            for script in [*core_scripts, *scripts]
+        )
+        css_html = "".join(
+            str(style.render()) if script_security is None else script_security.render_style(style) for style in styles
+        )
+    else:
+        # Only Citry's own runtime is shared by every app on the page; the
+        # hook's early scripts and the component scripts are ordinary tags.
+        js_html = "".join(
+            mark_separate_asset(
+                separate,
+                "runtime" if script is managed_runtime else "component",
+                "js",
+                str(script.render()) if script_security is None else script_security.render(script),
+                # Citry's own runtime is the same file for every render.
+                **({} if script is managed_runtime else _asset_owner(script, class_owners)),
+            )
+            for script in [*core_scripts, *scripts]
+        )
+        css_html = "".join(
+            mark_separate_asset(
+                separate,
+                _style_asset_group(style),
+                "css",
+                str(style.render()) if script_security is None else script_security.render_style(style),
+                **_asset_owner(style, class_owners),
+            )
+            for style in styles
+        )
 
     return _place_dependency_html(
         ctx,
@@ -393,6 +522,8 @@ def _emit_without_javascript(
     security_javascript: SecurityJavascriptMode,
 ) -> str:
     """Emit server HTML, CSS, and safe inert data scripts without a manager."""
+    separate = separate_assets_token(ctx.context)
+    class_owners: dict[Dependency, dict[str, None]] = {}
     resolved = _resolve_records(
         citry,
         records,
@@ -400,6 +531,7 @@ def _emit_without_javascript(
         as_urls=False,
         script_security=script_security,
         captures=ctx.context.extra.get(EXTRA_KEY),
+        class_owners=class_owners if separate is not None else None,
     )
     hook_ctx = OnDependenciesContext(
         citry=citry,
@@ -422,8 +554,32 @@ def _emit_without_javascript(
     styles = javascript_policy.process_dependencies(hook_ctx.styles, position="stylesheet")
 
     retained = [*early_scripts, *scripts]
-    js_html = "".join(_render_dependency(dep, script_security) for dep in retained)
-    css_html = "".join(_render_dependency(dep, script_security) for dep in styles)
+    if separate is None:
+        js_html = "".join(_render_dependency(dep, script_security) for dep in retained)
+        css_html = "".join(_render_dependency(dep, script_security) for dep in styles)
+    else:
+        # Without JavaScript there is no runtime and no Vue app, so every
+        # tag is an ordinary component tag.
+        js_html = "".join(
+            mark_separate_asset(
+                separate,
+                "component",
+                "js",
+                _render_dependency(dep, script_security),
+                **_asset_owner(dep, class_owners),
+            )
+            for dep in retained
+        )
+        css_html = "".join(
+            mark_separate_asset(
+                separate,
+                "component",
+                "css",
+                _render_dependency(dep, script_security),
+                **_asset_owner(dep, class_owners),
+            )
+            for dep in styles
+        )
     return _place_dependency_html(
         ctx,
         js_placeholders,
@@ -462,6 +618,8 @@ def _place_dependency_html(
     # rules.  Otherwise ``deps_position='append'`` would put the runtime
     # after ``</html>`` before VueSerializationPlan.finalize adds its own
     # definitions and bootstrap.
+    # "separate" places every tag as "smart" does; each tag is already
+    # wrapped, and serialize cuts them out once the checks have run.
     position = ctx.deps_position
     if position in ("prepend", "append") and ctx.context.extra.get(VUE_RUNTIME_REQUIRED_KEY) is True:
         position = "smart"
@@ -505,6 +663,7 @@ def _resolve_records(
     script_security: _ScriptSecurityMaterializer | None = None,
     allow_prerendered: bool = False,
     captures: Mapping[DependencyRecord, _DependencyCacheCapture | None] | None = None,
+    class_owners: dict[Dependency, dict[str, None]] | None = None,
 ) -> _Resolved:
     """
     Turn the collected records into the ``scripts`` / ``styles`` lists and
@@ -529,6 +688,11 @@ def _resolve_records(
     ``captures`` is the render's own record-to-capture map. A ``css_data()``
     stylesheet, linked or inlined, comes from it when present, so a page does
     not depend on what another worker last wrote to the shared cache.
+
+    ``class_owners``, when given, is filled with the class ids of the records
+    that listed each dependency. Each value is a dict used as an ordered
+    set, so the ids keep first-seen order. Equal dependencies share one key,
+    so a stylesheet two components declare names both.
     """
     mounted = citry.mounted_prefix is not None
 
@@ -683,11 +847,15 @@ def _resolve_records(
                 script_security.validate_declared_nonce(script)
             _bucket(script, core_js, extra_js, component_js)
             script_owner_groups.setdefault(script, set()).add(record.component_id)
+            if class_owners is not None:
+                class_owners.setdefault(script, {})[comp_cls.class_id] = None
         for style in instance_styles:
             if script_security is not None:
                 script_security.validate_declared_nonce(style)
             _bucket(style, core_css, extra_css, component_css)
             style_owner_groups.setdefault(style, set()).add(record.component_id)
+            if class_owners is not None:
+                class_owners.setdefault(style, {})[comp_cls.class_id] = None
 
     all_styles = [*core_css, *extra_css, *component_css]
     # Equal stylesheets (same URL or same inline content) are emitted once, so
@@ -847,30 +1015,50 @@ def _preloader_script(
     url_literal = json.dumps(resource.url).replace("<", "\\u003c")
     # The browser checks integrity only on a CORS response, and Citry's
     # runtime route sends the header that allows one.
-    integrity_line = f"  s.integrity = {json.dumps(resource.integrity)};\n"
-    crossorigin_line = f"  s.crossOrigin = {json.dumps(OWNED_ASSET_CROSSORIGIN)};\n"
+    integrity_line = f"    s.integrity = {json.dumps(resource.integrity)};\n"
+    crossorigin_line = f"    s.crossOrigin = {json.dumps(OWNED_ASSET_CROSSORIGIN)};\n"
     nonce_line = ""
     if script_security is not None and script_security.csp_nonce is not None:
-        nonce_line = f"  s.nonce = {json.dumps(script_security.csp_nonce)};\n"
+        nonce_line = f"    s.nonce = {json.dumps(script_security.csp_nonce)};\n"
     # Page markup can take over names this script reads: `<div id="Citry">` is found as
     # `window.Citry`, and `<form name="createElement">` hides `document.createElement`. So the
     # script reads `Citry` only as an own property of `window` (an element's id never is one)
     # and calls the document's members from `Document.prototype`, which markup cannot change.
+    #
+    # The runtime URL resolves against the page's own address, not the document's base URL: a
+    # `<base href>` element injected before the fragment would otherwise move the runtime to
+    # another site, and on a page without a nonce the runtime takes its route prefix from the
+    # address it loaded from. An `about:srcdoc` or `about:blank` document has no address to
+    # resolve against, so it uses its base URL only when that is on its own origin, the same rule
+    # as `assetUrl` in `_vue/client.js`. `baseURI` is read from `Node.prototype`, since a named
+    # element such as `<img name="baseURI">` hides `document.baseURI`.
     content = (
         "var own = Object.prototype.hasOwnProperty, d = Document.prototype;\n"
         "var member = function (name) { return Object.getOwnPropertyDescriptor(d, name).get.call(document); };\n"
         'var citry = own.call(window, "Citry") ? window.Citry : undefined;\n'
         "if (!citry || !citry.fragments) {\n"
-        '  var s = d.createElement.call(document, "script");\n'
-        f"  s.src = {url_literal};\n"
-        f"{integrity_line}"
-        f"{crossorigin_line}"
-        f"{nonce_line}"
+        f"  var url = {url_literal}, src = null;\n"
+        "  try { src = new URL(url, location.href).href; } catch (e) {\n"
+        "    try {\n"
+        '      var base = Object.getOwnPropertyDescriptor(Node.prototype, "baseURI").get.call(document);\n'
+        "      var inherited = new URL(url, base);\n"
+        '      if (inherited.origin !== "null" && inherited.origin === window.origin) src = inherited.href;\n'
+        "    } catch (e2) {}\n"
+        "  }\n"
         # Name the missing file in the console; without this the browser
         # shows only a failed request, and the fragment's components never
         # start, with no message.
-        f'  s.onerror = function () {{ console.error("Citry could not load its runtime: " + {url_literal}); }};\n'
-        '  member("head").appendChild(s);\n'
+        '  var failed = function () { console.error("Citry could not load its runtime: " + url); };\n'
+        "  if (src === null) failed();\n"
+        "  else {\n"
+        '    var s = d.createElement.call(document, "script");\n'
+        "    s.src = src;\n"
+        f"{integrity_line}"
+        f"{crossorigin_line}"
+        f"{nonce_line}"
+        "    s.onerror = failed;\n"
+        '    member("head").appendChild(s);\n'
+        "  }\n"
         "}\n"
         'var current = member("currentScript");\n'
         "if (current) current.remove();"
@@ -1211,8 +1399,13 @@ def _maybe_serve_local_file(path: Path, comp_cls: type[Component]) -> _OwnedReso
     citry = comp_cls.citry
     if citry.mounted_prefix is None:
         return None
-    content = _read_asset(path)
     extension = path.suffix.lstrip(".")
+    # The asset route refuses a name that would not reach it unchanged from
+    # every browser and server, or that a cache backend could refuse, so
+    # such a file is inlined rather than linked to a URL that answers 404.
+    if not servable_asset_extension(extension):
+        return None
+    content = _read_asset(path)
     # The file is named by its content's hash, so the content in hand is
     # what the asset endpoint serves under that name.
     file_name = cache_asset(citry, content, extension)
@@ -1228,7 +1421,7 @@ def _maybe_serve_local_file(path: Path, comp_cls: type[Component]) -> _OwnedReso
 
 def publish_css_data_stylesheets(citry: Citry, render: CitryRender) -> None:
     """
-    Put the ``css_data()`` stylesheets of a page being written into this process's store, without a configured cache.
+    Make sure every ``css_data()`` stylesheet a page links is stored when the page is written.
 
     Without a configured cache, this process's store of page files is the
     only copy of these stylesheets, and it drops the ones used longest ago
@@ -1236,16 +1429,22 @@ def publish_css_data_stylesheets(citry: Citry, render: CitryRender) -> None:
     the page is written, not when it was rendered: other renders may fill the
     store in between. The caller holds the page's files (see
     ``citry._vue.events.hold_page_assets``), so the page can inline each
-    stylesheet and the browser can fetch each one it links. With a
-    configured cache, rendering already wrote them to the backend.
+    stylesheet and the browser can fetch each one it links.
+
+    With a configured cache, rendering already wrote them to the backend, but
+    an entry can be missing: the backend dropped it (it expired or hit a size
+    limit), or the render came from the render cache and never wrote it. The stylesheet
+    route can only serve what the backend holds, so each one is checked and
+    written again here. The backend can still drop it after the page is sent.
     """
     # _vue.events imports this module's package at load time, so importing
     # it here at load time would be circular.
     from citry._vue.events import keeps_assets_in_process_only, remember_css_data_stylesheet  # noqa: PLC0415
 
     captures = render.context.extra.get(EXTRA_KEY)
-    if not captures or not keeps_assets_in_process_only(citry):
+    if not captures:
         return
+    in_process = keeps_assets_in_process_only(citry)
     selected_ids = selected_render_ids(render)
     # Many instances share one stylesheet, so each key is stored once.
     published: set[str] = set()
@@ -1257,7 +1456,10 @@ def publish_css_data_stylesheets(citry: Citry, render: CitryRender) -> None:
         key = gen_cache_key(record.class_id, "css", css.variables_hash)
         if key not in published:
             published.add(key)
-            remember_css_data_stylesheet(citry, key, css.cache_value)
+            if in_process:
+                remember_css_data_stylesheet(citry, key, css.cache_value)
+            else:
+                _store_css_data_stylesheet(citry, record.class_id, css)
 
 
 def _locate_placeholders(html: str, placeholders: dict[str, str], key: str) -> list[tuple[int, str]]:
@@ -1291,8 +1493,8 @@ def _fill_placeholders(html: str, placeholders: list[tuple[int, str]], content: 
     return html
 
 
-_HEAD_OR_BODY_END_RE = re.compile(r"</(?:head|body)\s*>")
-_BODY_END_RE = re.compile(r"</body\s*>")
+_HEAD_END_TEXT_RE = re.compile(r"</head", re.IGNORECASE | re.ASCII)
+_BODY_END_TEXT_RE = re.compile(r"</body", re.IGNORECASE | re.ASCII)
 
 
 def _insert_default(html: str, content: str, kind: str) -> str:
@@ -1302,22 +1504,25 @@ def _insert_default(html: str, content: str, kind: str) -> str:
     exist, CSS is prepended and JS appended, so the tags are never silently
     dropped (django-components dropped them here; flagged divergence,
     docs/design/dependencies.md section 7.3).
+
+    Only a tag the browser reads as a tag counts, in any letter case. Text
+    such as ``</head>`` inside an attribute value, a comment or a script is
+    not a target. An interactive page writes ``<`` and ``>`` raw in
+    attribute values, and a tag inserted inside a value would end the
+    attribute and turn the rest of the value into markup. When Citry cannot
+    tell which tag is real, it uses the start or end of the output.
     """
     target = None
-    if kind == "js":
-        # Search back from the end for the last </body>; scanning the whole
-        # page forward costs about a millisecond on a hydrated page.
-        end = len(html)
-        while (start := html.rfind("</body", 0, end)) >= 0:
-            if _BODY_END_RE.match(html, start) is not None:
-                target = start
-                break
-            end = start
-    else:
-        for match in _HEAD_OR_BODY_END_RE.finditer(html):
-            if match[0][2:6] == "head":
-                target = match.start()
-                break
+    # Most fragments hold no end-tag text at all, and the text search is far
+    # cheaper than reading the page's tags.
+    text_re = _BODY_END_TEXT_RE if kind == "js" else _HEAD_END_TEXT_RE
+    if text_re.search(html) is not None:
+        if kind == "js":
+            body_ends = scan_document_tags(html).body_ends
+            target = body_ends[-1] if body_ends else None
+        else:
+            head_ends = scan_document_tags(html, first_head_end_only=True).head_ends
+            target = head_ends[0] if head_ends else None
     if target is not None:
         return html[:target] + content + html[target:]
     return content + html if kind == "css" else html + content

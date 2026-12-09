@@ -65,26 +65,52 @@ State holds, as in the example above. With server storage
 cache entry expires or the cache drops it.
 
 A token expires 24 hours after Citry issues it, with either storage.
-Citry issues a new token each time it renders the component and after
-each call that changes State. The expiry limits how long a copied token
-stays useful. A call with an expired token does not run its handler: it
-gets a `stale_state` error, and calls from that component keep failing
-until the visitor reloads the page, which brings a fresh token.
+Citry issues a new token each time it renders the component, after each
+call that changes State, and after a call made once the token is past
+half its lifetime (12 hours by default). So a component that gets a call
+at least once every half lifetime keeps working. A component that gets no
+call in the second half of its token's life expires.
+
+Each component on the page has its own token, renewed only by its own
+calls. A component whose calls all go to
+[`detached`](/events/actions/#skip-the-queue-for-a-read-only-call)
+handlers, which are read-only handlers that skip the call queue, expires
+on schedule, because those calls never get a new token.
+
+A copied token stays useful until it expires, and longer if someone keeps
+calling with it. Anyone who sends calls with a copy at least once per
+half lifetime keeps getting new tokens, as the page does, even when it
+calls only handlers that read State.
+
+Citry's browser code keeps the State token out of the URL, which server
+and proxy logs record. Handlers use POST unless they opt into GET with
+`@event(methods=("GET",))` or `Events._methods`. A POST call sends the
+token in the request body. A GET call to a handler that declares `state`
+sends it in the `X-Citry-State-Token` header.
+
+Four things can still put a token in a log. The server also reads a
+token from the `_citry_state_token` query parameter, so a client of your
+own that sends it there logs it. Logs written before 1.3.0 hold the
+tokens that Citry's browser code sent in the URL. When a GET call
+gets an `invalid_state` answer from a server from before 1.3.0, or from
+any server when the event URL is on another origin or the call goes
+through a custom transport, Citry's browser code sends the call once
+more with the token in the URL. A log or tracing tool that records
+request headers also records `X-Citry-State-Token`, so
+leave that header out of it. Whoever can read a logged token can keep
+it alive by calling with it, as described above. A token grants no
+permission, so check permissions in every handler.
+
+A call with an expired token does not run its handler: it gets a
+`stale_state` error, and calls from that component keep failing until
+the visitor reloads the page, which brings a fresh token.
 [Handle out-of-date pages](/reference/browser-apis/#out-of-date-pages)
 shows how to tell the visitor.
 
-To change the lifetime, set `State._max_age` to a `timedelta` of at least
-one second. Token times are whole seconds, so a token can stop working up
-to one second early. No setting turns expiry off. Changing `_max_age` later does not change the tokens
-Citry has already issued.
-
-```python
-from datetime import timedelta
-
-class State:
-    project_id: int
-    _max_age = timedelta(days=7)
-```
+To change the lifetime, set [`State._max_age`](/events/state/#max-age).
+A call renews a token once it is past half its lifetime, so set it to at
+least twice the longest time a page may go without a call. No setting
+turns expiry off.
 
 To stop accepting every signed token issued so far, give
 `Citry(secret=...)` a new secret and drop the one that signed them. A page
@@ -99,15 +125,16 @@ of its own if you want to replace it separately. Citry accepts a value
 signed with any entry of the secret list, so `Citry(...)` raises an error
 when the secret or an entry is empty or only whitespace.
 
-Two State settings narrow what the browser sees and changes. Neither one
-replaces the permission check:
+Two [State settings](/events/state/#state-settings) narrow what the
+browser sees and changes. Neither one replaces the permission check:
 
 - `State._public` lists the fields the browser can read as plain values
   through `$state` and bindings. The other fields still travel to the
   browser, inside the signed value.
 - `State._model` lists the public fields the browser may change.
 
-To keep State values out of the page, set `State._storage = "server"`.
+To keep State values out of the page, set
+[`State._storage = "server"`](/events/state/#storage).
 Citry then keeps the values in its configured cache and sends only a lookup
 key. This hides only the fields left out of `_public`: public fields are
 still sent as plain values, so list the fields the browser needs in
@@ -115,18 +142,19 @@ still sent as plain values, so list the fields the browser needs in
 them. Server storage does not replace the permission check either: still
 authorize every use of the restored values.
 
-Server storage adds a cache entry at every render and after every call
-that changes State, and keeps each one until it expires: after
-`State._max_age`, or after 24 hours when you do not set it. With several
+Server storage adds a cache entry for each token Citry issues (see
+above), and keeps each entry until it expires: after `State._max_age`,
+or after 24 hours when you do not set it. With several
 server processes, use a shared backend and set its memory limit and
 eviction policy. A browser write that would make the stored
-State larger than `State._max_bytes` (64 KiB by default) gets a 422
+State larger than [`State._max_bytes`](/events/state/#max-bytes)
+(64 KiB by default) gets a 422
 before the handler runs. With the default signed storage, Citry makes
 the same check when the call gets a new token. The limit covers only
-browser writes, so when a handler copies request data into State, limit
-its size yourself. The
-default `InMemoryCache` counts such State against a 64 MiB budget and
-drops the entry used longest ago when it is full; see
+browser writes, so when a handler copies request data (anything a visitor
+sends) into State, limit its size yourself. The default `InMemoryCache`
+counts such State against a 64 MiB budget and drops the entry used longest
+ago when it is full; see
 [Server-stored State](/performance/cache-backends/#server-stored-state).
 One client that sends many calls can push other visitors' State out, and
 those visitors' next calls then fail with `stale_state`, so rate-limit
@@ -139,10 +167,15 @@ the page. Check that the current user may perform the action, in one of
 three places:
 
 - `_guard` on `Events`, which runs before every handler of the component;
-- `@event(guard=...)`, which runs before one handler;
+- `@event(guard=...)`, which adds a second check for one handler and
+  runs after `_guard`;
 - a check inside the handler body.
 
-A guard rejects a call by raising `EventError`:
+A guard refuses a call by raising `EventError`, or by returning
+`False` or another value that means "no" (see below). An `EventError`,
+raised or returned, lets you choose the message and status; returning
+`False` answers with status 403 and the message "You are not allowed to
+make this call." For example:
 
 ```citry
 from citry.ext.events import EventError
@@ -172,11 +205,163 @@ Use a guard for a rule every handler shares. Put a check that depends on
 the submitted data in the handler body, where the data has already been
 validated.
 
+Return `None` (or nothing) or `True` to let the call go ahead. A guard
+can also refuse the call by returning a value that means "no":
+
+- A returned `EventError` refuses the call as if the guard had raised
+  it, with the error's own status and message.
+- Any other exception, such as Django's `PermissionDenied()`, refuses
+  it with a 403 and the message above. The exception's own text never
+  reaches the browser.
+- Any false value other than `None`, such as `False`, `0`, an empty
+  list or an empty QuerySet, refuses it with a 403.
+
+Raising another exception, such as `raise PermissionDenied`, is not the
+same as returning it: it fails the call with a 500. Return it, or raise
+`EventError`.
+
+A guard that returns a function or other callable, as
+`return self.can_edit` does when the `()` is missing, fails the call
+with a 500, and the server log names the guard, since the check it
+meant to run never ran. Any other true value lets the call go ahead,
+and Citry logs a warning that names the guard.
+
+Citry tests a returned value for true or false once, which runs a
+QuerySet's database query; return `queryset.exists()` instead of the
+QuerySet so the query loads no rows.
+If that test raises an error, the call fails with a 500, as when the
+guard itself raises one. Under an async server such as Starlette or
+FastAPI, Citry runs guards on the event loop, where Django refuses a
+database query (including `.exists()`) with `SynchronousOnlyOperation`,
+so such a guard refuses every call with a 500.
+
+`None` lets the call go ahead, so return `False` explicitly: an
+expression such as `user and user.is_staff` gives `None` when there is
+no user.
+
+A handler's own guard runs in addition to the component's `_guard`.
+Citry first builds `self.context` with `_context`, so both guards can
+read it. It then runs `_guard`, then the handler's guard. The first one
+that refuses the call stops it, and nothing after it runs.
+
+Both guards run before Citry checks the call's args against the
+handler's `data` class (`SaveIn` above). A caller that either guard
+refuses gets that guard's error, not a 422 error that lists what is
+wrong with its args.
+Two things to know about what a guard reads:
+
+- `self.state` holds the browser's writes to the fields in
+  [`State._model`](/events/state/#model), which by default is every
+  public field. A guard that decides on such a field trusts a value the
+  caller chose. For example, a guard that lets a call through when
+  `self.state.role == "admin"` lets in anyone who writes `"admin"` to
+  `role`. Leave the fields a guard decides on out of `_model`.
+- [`self.event.args`][citry.ext.events.CallEvent] holds the call's args
+  before Citry has checked them. A key can be missing, have another
+  type, such as text where the handler expects a number, or be longer
+  than the `data` class allows. Read it with `.get()` and check the type
+  before you use it. A guard that fails while it reads one, with a
+  `KeyError` say, fails the call with a 500.
+
+To check every component the same way, set an app-wide guard once:
+
+```python
+citry = Citry(
+    extensions_defaults={"events": {"_guard": require_login}},
+)
+```
+
+It runs wherever a component's `Events` class does not define `_guard`.
+A component that defines its own `_guard`, even `_guard = None`,
+replaces the app-wide one, so return `require_login(self)` from the
+component's `_guard` when both must run. Return its result rather than
+only calling it: a guard that refuses by returning `False` or an
+error refuses nothing when its caller drops that value.
+
+Some handlers must accept callers the rest of the component refuses,
+such as a public `ping` on a component that needs a login. The
+component's `_guard` can let them through by checking `self.event.name`,
+the name of the handler being called:
+
+```citry
+class Dashboard(Component):
+    class Events:
+        def _guard(self):
+            if self.event.name == "ping":  # public
+                return
+            return require_login(self)
+
+        def ping(self):
+            return {"ok": True}
+
+        def save(self, data: SaveIn):
+            ...
+```
+
+This keeps every access rule of the component in one place, so a
+reader sees which handlers are public without opening each one.
+`self.event.name` is the name the browser calls: the method name, or
+the `name=` given to `@event`. Renaming a handler changes which rule
+applies to it, and Citry does not warn you: a renamed `ping` no longer
+matches, so it falls back to the login check. Update the guard when you
+rename a handler.
+
+For an occasional public handler, set `@event(component_guard=False)`
+on the handler instead. It skips the component's `_guard`, or the
+app-wide one when the component has none, for that handler only.
+`_context` still runs. Anyone who can reach the page can then call the
+handler, so check inside it if it needs a check. `component_guard`
+takes only `True` or `False`:
+
+```citry
+from citry.ext.events import event
+
+
+class Newsletter(Component):
+    class Events:
+        _guard = require_login
+
+        @event(component_guard=False)
+        def sign_up(self, data: SignUpIn):
+            ...
+```
+
+A `guard=` on the same handler still runs, so a public handler can keep
+a check of its own, as in
+`@event(component_guard=False, guard=rate_limit)`.
+
+Put every setting for a handler in one `@event(...)`. Citry raises an
+error when a second `@event(...)` decorates the same function, or when
+one function is decorated for two classes, because only one set of
+settings would take effect and a `guard=` could be dropped. Give each
+class its own function. It also raises one when a decorator above `@event(...)`
+hides its settings; write such a decorator with `functools.wraps`.
+
+Write guards and `_context` as plain `def` functions, not `async def`.
+Citry calls them without awaiting them, on WSGI and ASGI servers alike,
+so it refuses an async one with an error when the component class is
+defined. A decorator you put on a guard must run any async function it
+calls to the end, for example with `asgiref.sync.async_to_sync`. Citry
+cannot see inside the decorator, so a call it starts and never finishes
+refuses nothing. Put a check that needs `await` at the start of an
+`async def` handler and raise `EventError` there, as a guard would. An
+`async def` handler needs an ASGI server.
+
 Citry does not log users in. Your web framework does, and a handler reads
 the user from the `request` it receives, or from `request.native` for the
 framework's own request object.
 
 [Event routes](/events/routes/) covers the HTTP side of event calls.
+
+!!! note "Reloading a module"
+
+    `importlib.reload()` and tools that reload changed code, such as
+    Jupyter's `%autoreload`, raise `ValueError` when the reloaded module
+    decorates a function it imports, as in
+    `save = event(guard=check)(shared_save)`. The function still has
+    its settings from the first load. Restart the process, or define
+    the handler in the module that decorates it: a reload creates a
+    new function for each handler defined there.
 
 ## Check redirect URLs { #check-redirect-urls }
 
@@ -195,34 +380,69 @@ if data.next.startswith("/"):
     return actions.Redirect(data.next)
 ```
 
-Use a check that parses the URL the way a browser does. Under Django, use
-`url_has_allowed_host_and_scheme`. In this example the login page copies
-its `next` query parameter into a hidden `<input name="next">`, so the
-handler receives it as `data.next`:
+Use [`local_url_or()`][citry.ext.events.local_url_or] instead. It reads
+the URL the way a browser does and returns it when the browser would
+load it from your site, or the fallback you pass when it would not. In
+this example the login page copies its `next` query parameter into a
+hidden `<input name="next">`, so the handler receives it as `data.next`:
 
 ```python
-from django.utils.http import (
-    url_has_allowed_host_and_scheme,
-)
+from citry.ext.events import actions, local_url_or
 
 
 class Events:
     def login(self, data: LoginIn, request):
         # log_in is your own code that checks the password
         log_in(request, data)
-        host = request.native.get_host()
-        is_safe = url_has_allowed_host_and_scheme(
-            data.next,
-            allowed_hosts={host},
-            require_https=request.native.is_secure(),
-        )
-        target = data.next if is_safe else "/"
-        return actions.Redirect(target)
+        return actions.Redirect(local_url_or(data.next, "/"))
 ```
 
-Outside Django, follow the cases Django's function rejects when you write
-your own check. Citry plans a built-in check
-([#568](https://github.com/citry-dev/citry/issues/568)).
+By default only a URL with no host name passes, such as `/orders/7` or
+`?page=2`. To also accept a full URL on your own site, pass your host
+names as `allowed_hosts`. Write a port as part of the name, such as
+`"shop.example:8000"`; a URL must spell the host the same way. If your
+site is served over HTTPS, also pass `require_https=True`. It refuses
+`http:` URLs and URLs that start with `//`, so a redirect cannot drop to
+plain HTTP:
+
+```python
+target = local_url_or(
+    data.next,
+    "/",
+    allowed_hosts={"shop.example"},
+    require_https=True,
+)
+```
+
+List your host names in code rather than reading them from the
+request's `Host` header, which the client sends and can set to
+anything.
+
+The check returns the fallback for:
+
+- a host that is not in `allowed_hosts`, including `//other.example/`
+  and `/\other.example/`;
+- any scheme other than `http:` and `https:`, such as `javascript:`;
+- a user name before `@`, such as `https://me@shop.example/`;
+- a control character anywhere, such as a tab or a newline.
+
+The fallback goes through the same check, with the same
+`allowed_hosts` and `require_https`. A fallback that fails it, such as
+`"https://shop.example/"` with no `allowed_hosts`, raises `ValueError` on
+every call, so a mistyped fallback fails the first time the handler
+runs.
+
+When you need `True` or `False` instead, for example to show an error,
+call [`is_local_url(data.next)`][citry.ext.events.is_local_url]. It
+takes the same `allowed_hosts` and `require_https`, and has no
+fallback.
+
+You do not need Django for this. The rules follow Django's
+`url_has_allowed_host_and_scheme`. The main differences: host names
+match regardless of ASCII letter case, and a URL with a control
+character, or with whitespace other than a space at either end, is
+refused. Django accepts a URL with a tab or a newline, which
+`actions.Redirect` then refuses with `ValueError`.
 
 ## Check URL attributes { #check-url-attributes }
 
@@ -279,6 +499,15 @@ Every event call that is not a `GET` must pass these checks:
   request's `Host` header. Behind a reverse proxy, the proxy must pass the
   browser's `Host` header on; see
   [Run behind a proxy](/advanced/web-frameworks/#run-behind-a-proxy).
+- When the browser sends an `Origin` header and your server says the
+  call arrived over https, the `Origin` must start with `https:`.
+  Anyone on the network can rewrite a plain-http page on the same host,
+  and this check stops such a page from calling your app. When your
+  server says the call arrived over plain http, Citry accepts an
+  `Origin` of either scheme. So behind a proxy that serves your site
+  over https and passes plain http to your app, this check runs only if
+  your server reads the scheme the proxy forwards; see
+  [Read the proxy's scheme](/advanced/web-frameworks/#read-the-proxys-scheme).
 - When the browser sends a `Sec-Fetch-Site` header, it must be
   `same-origin` or `none`.
 
@@ -288,6 +517,15 @@ Citry's built-in requests send the CSRF token only to the page's own
 origin, and event calls sent by the built-in transport do not follow HTTP
 redirects. See
 [`Citry.configure`](/reference/browser-apis/#citry-configure).
+
+### Block page framing
+
+These checks do not stop clickjacking: another site shows your page in
+a hidden frame and gets the visitor to click a button in it. The click
+is a real call from your own page, so every check above passes. Django's
+`XFrameOptionsMiddleware`, which new Django projects enable, sends
+`X-Frame-Options: DENY`. On other frameworks, send this header from your
+app or proxy: `Content-Security-Policy: frame-ancestors 'self'`.
 
 ### Use Django's token { #use-djangos-token }
 
@@ -315,8 +553,8 @@ def profile(request):
 ```
 
 If Django stores the token in the session, or makes the CSRF cookie
-`HttpOnly`, browser code cannot read the cookie. Render the token into the
-page instead, and tell Citry where to find it. Citry templates do not
+`HttpOnly`, browser code cannot read the cookie. Render the token into
+the page instead, and tell Citry where to find it. Citry templates do not
 understand Django's `{% csrf_token %}` tag, so pass the value of Django's
 `get_token(request)` to the component as a `csrf_token` input:
 
@@ -347,6 +585,63 @@ string on every request. Keep the hidden input in a part of the page that
 is not cached; see
 [Protect private output](/performance/caching/#protect-private-output).
 
+On a site served only over HTTPS, you can name the cookie
+`__Host-csrftoken`. A browser accepts a cookie with that prefix only
+when it has the `Secure` flag, `Path=/`, and no `Domain`, so only your
+exact host can set it. In Django's settings, set
+`CSRF_COOKIE_NAME = "__Host-csrftoken"` and `CSRF_COOKIE_SECURE = True`,
+and leave `CSRF_COOKIE_DOMAIN` unset and `CSRF_COOKIE_PATH` at `/`. Then
+give Citry the same name with `_csrf_cookie`, as the next section shows.
+Without it, event calls send no token and Django refuses them with a 403.
+
+### CSRF cookie and header { #csrf-names }
+
+When your CSRF cookie or header has a name other than Django's default,
+set the names once in Python:
+
+```python
+citry = Citry(
+    extensions_defaults={
+        "events": {"_csrf_cookie": "__Host-csrftoken"},
+    },
+)
+```
+
+Citry writes the names into the JSON block it adds to each page and
+fragment that has Vue or server events, and its browser code uses them.
+The page needs no script of its own.
+
+| Setting | Meaning |
+| --- | --- |
+| `_csrf_cookie` | The cookie that holds the token. The default is `csrftoken`. `None` means the token is not in a cookie: Citry reads no cookie and sends no token until the page gives one with [`Citry.configure`](/reference/browser-apis/#citry-configure). |
+| `_csrf_header` | The request header that carries the token. The default is `X-CSRFToken`. |
+
+Both settings are Experimental, and both apply to the whole `Citry`
+instance: setting one on a component's `Events` class fails when the
+class is defined. `Citry(...)` raises a `ValueError` for a name a browser
+cannot use: a name with a space, a double quote, `;`, or another
+character outside an HTTP token, or a header that Citry or the browser
+sets itself (`Content-Type`, `Cookie`, `Origin`, and names that start
+with `X-Citry-`, `Sec-` or `Proxy-`).
+
+A [`Citry.configure`](/reference/browser-apis/#citry-configure) call
+still works, and it wins: each name the call sets replaces the one from
+these settings, and a name the call leaves out keeps the setting's value.
+You can call it before or after the page starts, with the same result.
+
+!!! warning "A page without a CSP nonce that has only fragments"
+
+    On a page whose Citry script tag has no CSP nonce, Citry ignores the
+    names in a fragment it finds in the page, because markup injected
+    into the page could have written them. Such a fragment uses the names
+    of an app the page itself rendered. When the page has no such app,
+    and only gets interactive components from fragments, call
+    `Citry.configure({csrf})` on the page, or serve it with a nonce-based
+    CSP.
+
+When two apps on one page name different cookies or headers, the first
+one wins and Citry writes a warning to the browser console.
+
 ### Tokens inside forms { #csrf-tokens-in-forms }
 
 The hidden input can also sit inside a form that calls a server event with
@@ -375,7 +670,10 @@ FastAPI, Starlette, Flask, and plain ASGI or WSGI apps have no standard
 CSRF token. If your app uses one, check it with a function set as `_csrf`
 on `Events` for the whole component, or with `@event(csrf=...)` for one
 handler. The function receives the request and raises `EventError` to
-reject the call:
+reject the call. A handler's `csrf=` replaces the component's `_csrf`
+for that handler; unlike guards, the two do not both run. Like a guard,
+the function must be a plain `def` function, and Citry refuses an
+`async def` one when the component class is defined:
 
 ```citry
 from citry.ext.events import EventError, event
@@ -403,16 +701,30 @@ class Profile(Component):
 ```
 
 Then tell the browser where to read the token and which header to send it
-in, with [`Citry.configure`][Citry.configure]. Call it before the page
-makes its first event call or switches language. Citry sends this token
-on event calls and on the request that loads `$i18n` messages:
+in, with the [`_csrf_cookie` and `_csrf_header` settings](#csrf-names).
+Citry sends this token on event calls and on the request that loads
+`$i18n` messages:
+
+```python
+citry = Citry(
+    extensions_defaults={
+        "events": {
+            "_csrf_cookie": "app_csrf",
+            "_csrf_header": "X-CSRF-Token",
+        },
+    },
+)
+```
+
+When the token is not in a cookie, give it with
+[`Citry.configure`][Citry.configure] before the page makes its first event
+call or switches language. A token you give wins over any cookie.
+Set `_csrf_cookie` to `None` as well when the page should send no token
+until that call has run:
 
 ```javascript
 Citry.configure({
-  csrf: {
-    cookie: "app_csrf",
-    header: "X-CSRF-Token",
-  },
+  csrf: {token: () => window.appCsrfToken},
 });
 ```
 
@@ -420,12 +732,20 @@ Citry.configure({
 makes still run, and so does your framework's own CSRF protection: it does
 not exempt a Django route from `CsrfViewMiddleware`.
 
-### `GET` handlers skip CSRF
+### Keep `GET`, `HEAD` read-only { #get-handlers-skip-csrf }
 
 `GET` event handlers skip every CSRF check, because a `GET` must only read
 data. Citry makes sure the call uses the declared HTTP method, but it cannot
 tell whether your Python code changes anything. Declare a handler as `GET`
 only when calling it twice has the same effect as calling it once.
+
+`HEAD` and `OPTIONS` are read-only methods in HTTP too, and Django's
+CSRF token check skips both. Citry still runs the checks in
+[What Citry always checks](#what-citry-always-checks) and any `_csrf`
+function you set. Accept `HEAD` or `OPTIONS` only on a handler that
+changes nothing, whether you list it in `@event(methods=...)` or write a
+`head` or `options` method on a
+[`ViewEvents`][citry.ext.events.ViewEvents] class.
 
 ## Limit request sizes { #limit-event-request-sizes }
 
@@ -539,21 +859,51 @@ A form that shows only the message next to each field shows nothing when
 Citry sends `fieldErrors._args` or `fieldErrors._state`, so show those
 messages too ([how](/events/forms/#eventerror-field-errors)).
 
+Citry refuses a `Decimal` whose size, ignoring the sign, is 1e309 or
+more, or that has more than 308 decimal places. A zero with more than
+308 decimal places is refused too, since `f"{amount:f}"` writes every
+one of them. The call fails with the usual 422 `invalid_args` error, and
+the field's message says which range is allowed. A short value with a
+large exponent describes a number with a huge number of digits, and a
+fixed-point format such as `f"{amount:.2f}"`, `"%d" % amount`, or
+`int(amount)` writes or computes every one of them.
+
+The check covers `data` that Citry or Pydantic checks, sent as JSON or
+from a form, including the items of an `Iterable[...]` field, and
+browser writes to a Pydantic State. Citry also checks the State that a
+State token holds each time it reads the token, and refuses the call the
+same way. That includes a token signed by an earlier release and a value
+your own code put in State, so keep such numbers out of State or store
+them as text.
+
+The check runs after Pydantic has built the value, so a validator of
+yours sees the value first. To refuse most such numbers before your
+validator runs, give the Pydantic field `max_digits`. To accept a larger
+number, declare the field as `str` and convert it in your handler. The
+check does not read into your own classes or run your code, so check a
+`Decimal` that your own type wraps, or that your code builds from text,
+such as in a computed field or a plain dataclass's `__post_init__`.
+
 Citry refuses data that nests more than 64 levels of models, dataclasses,
 TypedDicts, unions, wrap validators, and `Iterable` fields, when a
-Pydantic v2 class checks it. Each model, dataclass, TypedDict, wrap
-validator, and `Iterable[...]` or `Generator[...]` field that a value
-passes through counts one level. So does each union whose members could
-read the value. Citry checks the items of an `Iterable[...]` field
-before the handler runs, and the handler gets an iterator over the
-checked items.
+Pydantic v2 class checks it (on PyPy the limit is 32 and some parts
+count more; see [Event data on PyPy](#event-data-on-pypy)). Each model,
+dataclass, TypedDict, wrap validator, and `Iterable[...]` or
+`Generator[...]` field that a value passes through counts one level.
+So does each union whose members could read the value. Citry checks
+the items of an `Iterable[...]` field before the handler runs, and the
+handler gets an iterator over the checked items.
 
 The limit also applies when Citry checks a plain class, a dataclass or a
 Pydantic dataclass `data` class with its own code: each object counts
 one level.
 
 Lists and dicts do not count, so a `pydantic.JsonValue` field accepts
-data nested as deeply as the 200-level limit on request JSON. Citry's
+data nested as deeply as the 200-level limit on request JSON, except
+where Pydantic's own limit is lower. Pydantic refuses a `JsonValue`
+nested more than about 98 levels on PyPy or Windows, and more than
+about 48 on PyPy for Windows or in Pyodide. The call then gets a 422
+for that field. Citry's
 own work with such a value runs on its threads, described below. Code
 of yours that checks or writes out the value again on your thread needs
 much more stack than data at the limit: on Python 3.11, `model_dump()`
@@ -589,8 +939,11 @@ that something else starts gets only 512 KiB. A server that starts its
 own threads outside Python should set a larger size in its own
 settings.
 
-Citry checks the data on a thread of its own with a 16 MiB stack, so the
-limit is the same whatever stack size your server gives its threads.
+Citry checks the data on a thread of its own with a 16 MiB stack, so on
+CPython the limit does not depend on the stack size your server gives
+its threads. On PyPy a larger stack does not help, because PyPy caps
+each thread's stack use at a fixed amount
+([Event data on PyPy](#event-data-on-pypy)).
 Citry also builds State for a render, writes State out for its token
 and for the page, and checks State a handler changed, all on those
 threads. Your request thread waits each time Citry hands work to such
@@ -629,10 +982,14 @@ because counting each class would change how the class reads JSON. So
 defining the component raises `ValueError` when a field the browser may
 write holds a recursive model, dataclass, or TypedDict (one that can
 hold itself) with no wrap validator on the way back to itself. A loop
-that passes through an `Iterable` field is still such a loop. Fix it by
+that passes through an `Iterable` field is still such a loop. On PyPy
+the same goes for a recursive type of any other kind, such as a list
+alias: nothing counts the up to 200 levels Pydantic reads there, and
+for some types, such as `Sequence[...]`, writing the State back out
+calls Python at each level, which can end PyPy. Fix it by
 removing what makes Citry check the State only as JSON, by leaving the
 field out of `_model`, or by adding a wrap validator to the recursive
-class.
+type.
 
 Citry stops checking a request's data once its checks have used about 1
 second of CPU time. The call then fails with a 422 that says the data
@@ -673,6 +1030,80 @@ parses a string, check the string's length first. If it calls another
 model's `model_validate`, declare that model as a field type instead,
 so the limits apply to it.
 
+### Event data on PyPy { #event-data-on-pypy }
+
+PyPy lets each thread use only a fixed amount of stack, set by
+`sys.setrecursionlimit()` and not by the thread's stack size. When
+Pydantic's compiled code uses it up while it checks deeply nested data,
+PyPy ends the whole server process instead of raising an error. So on
+PyPy, Citry checks event data and State writes with tighter rules.
+
+The limit is 32 levels, and some parts of a schema count as more than
+one level. A level is one model, dataclass, TypedDict, wrap validator
+or union that the data passes through. On PyPy a wrap validator counts
+three levels, so a model with one counts four, and a union counts two.
+Each `Sequence[...]` or `defaultdict` field and each `OnErrorOmit` item
+adds one more, and so does each level of a recursive type that has a
+serializer function such as `WrapSerializer`, because Pydantic calls
+that function at each level when Citry writes State back out. So
+recursive data can nest fewer levels on PyPy than on CPython. Measured
+on PyPy 7.3.23, a tree of models was accepted up to
+about 30 levels when each model held its children in a `list`, 15 in a
+`Sequence`, and 10 in `list[OnErrorOmit[list[OnErrorOmit[Tree]]]]`.
+
+Defining a component also raises `ValueError` on PyPy in these cases,
+described in [Fix a refused schema](#schemas-citry-refuses):
+
+- its event `data` class, or a State field the browser may write, holds
+  a recursive type inside `Json[...]`;
+- a State that Citry checks only as JSON text lets the browser write a
+  recursive type of any kind (see [Check event data](#check-event-data));
+- its event `data` class or any State field has a serializer whose
+  return type leads into a recursive type with a serializer of its own,
+  or a `PlainValidator` on a level of a recursive type.
+
+These rules kept the ordinary schemas in our tests on PyPy 7.3.23 from
+ending the process, but these things can still use up PyPy's stack and
+end it:
+
+- A schema with many validators or other parts at each level, more so
+  with a `Json[Any]`, `JsonValue` or other free-form field deep inside
+  it. Citry does not count the up to 200 levels of such a field, and
+  its own checks use part of the stack too. In our tests a model with
+  48 validators, 31 levels deep, with 100 levels of `Json[Any]` below
+  it ended the process, as it does with citry 1.2.0.
+- Many `AfterValidator`s on one recursive type (25 in our tests).
+  Pydantic runs them without leaving a Python call on the stack, so
+  Citry counts nothing for them, but each one makes every level take
+  more stack. In our tests 25 of them on a recursive list alias ended
+  PyPy at 98 levels, and Pydantic alone ends PyPy on the same type and
+  data.
+- A handler that stores event data in a State field of a different
+  type that has a serializer, such as a `Sequence[...]` or a type with
+  a `WrapSerializer`. Citry counts the levels of the event data's own
+  type, and Pydantic calls the State field's serializer at every level
+  of the data when Citry writes the State out.
+- A handler that stores, in a free-form State field such as `Any`, a
+  Pydantic class taken from a `data` class that is not itself a
+  Pydantic class, such as a standard-library dataclass. Citry looks for
+  the serializers above only in a Pydantic `data` class, and the stored
+  value keeps its own serializers when Citry writes the State out.
+- Your own code that checks nested data again, such as a validator
+  that calls `model_validate` on a nested value.
+
+A larger thread stack does not help on PyPy, but the recursion limit
+does: the depth at which data ends the process moves with
+`sys.setrecursionlimit()`. Citry's limit of 32 levels was measured at
+PyPy's default recursion limit of 1,000, so do not set the recursion
+limit lower than that. A higher recursion limit lets the cases above
+nest deeper before PyPy ends the process, but it applies to the whole
+process, and data nested deeper still ends the process instead of
+raising an error. If your app takes deeply nested data from the
+browser, run it on CPython.
+
+Citry applies the same rules on every Python implementation other than
+CPython, such as GraalPy.
+
 ### Allow deep filter trees { #trees-in-event-data }
 
 Event data can hold a tree, such as a filter whose `And` and `Or` nodes
@@ -691,7 +1122,8 @@ node. More children, or more data in each node, lower that number.
 To check deeper trees, declare the discriminator where you define the
 recursive type (a type that contains itself, here `Node`), and give each
 class a `Literal` tag field. Then each node counts one level toward the
-[nesting limit](#check-event-data), so a tree can nest about 60 levels:
+[nesting limit](#check-event-data), so a tree can nest about 60 levels
+(about 30 on PyPy, see [Event data on PyPy](#event-data-on-pypy)):
 
 ```python
 from typing import Annotated, Literal
@@ -736,8 +1168,11 @@ class, when the part sits outside any field) and a change that fixes
 it, so you rarely need this list. The usual fixes are the discriminator
 above, another type for the extra keys or items, or `_model` set to the
 fields the browser may change, without that field. For a `data` class,
-declaring the field as the type itself instead of `Json[...]` works
-too.
+the error also offers declaring a field with the type inside
+`Json[...]`, as in `Tree` for `Json[Tree]`. It names the field that
+holds `Json[...]`, which can sit inside a class nested in the field
+the error is about. That field then takes the value itself, not JSON
+text, so change the browser code that sends it.
 
 - **A tree without a discriminator.** A union of node classes where two
   or more can hold more nodes, as in the filter tree above.
@@ -803,6 +1238,64 @@ too.
       the browser writes the field, but not when it restores the State
       at the start of a call.
     - Fix a refused class: make the v1 class a Pydantic v2 model.
+- **On PyPy, a recursive type inside `Json[...]`.** A `Json[...]`
+  field in a `data` class, or in a State field the browser may write,
+  holds a type that can contain itself:
+    - Refused: a model, dataclass, TypedDict or `NamedTuple` that can
+      contain itself.
+    - Refused: a recursive type of any other kind, such as a list or
+      tuple alias. Pydantic lets one JSON string nest 200 lists and
+      objects, and those levels come on top of the levels Citry already
+      checked outside the string. A JSON string can also hold another
+      JSON string, and Pydantic reads each one separately, so the
+      levels add up.
+    - Fine: a type inside `Json[...]` that cannot hold itself, such as
+      `Json[list[Item]]`, and `Json[Any]` or `Json[pydantic.JsonValue]`,
+      which Pydantic only parses when it reads JSON. For other free-form
+      JSON on PyPy, use one of these and check the value in your
+      handler.
+    - Fine: a refused type with a wrap validator of its own, such as a
+      `model_validator(mode="wrap")` that returns `handler(value)`, or
+      `WrapValidator` in a type alias, so that each of its levels
+      passes the validator. Citry counts each level there. A wrap
+      validator elsewhere, such as on a model that holds the
+      `Json[...]` field, does not count the levels of the recursive
+      type inside the text, so the error names the type that needs one.
+      Below a wrap validator the type checks Python values instead of
+      JSON text, so a strict model refuses a date, UUID or similar
+      value that JSON writes as a string.
+    - Fine, in a `data` class: the field the error names declared with
+      the type inside `Json[...]`, as in `Tree` for `Json[Tree]`. The
+      field then takes the value itself, not JSON text, so change the
+      browser code that sends it.
+- **On PyPy, a serializer that returns a recursive type.** A
+  serializer in a `data` class or in any State field, writable or not,
+  has a return type that leads into a recursive type with a serializer
+  of its own. The serializer can be a `PlainSerializer` or
+  `WrapSerializer` with `return_type=`, or a `field_serializer` or
+  `model_serializer` with `return_type=` or a return annotation.
+  Pydantic also gives a `PlainValidator` such a serializer, with the
+  type it sits on as the return type. Citry checks the value with the
+  field's own type, such as `Any`, but Pydantic writes it out with the
+  return type when Citry writes the State out, and calls Python at
+  each of its levels:
+    - Refused: `Annotated[Any, PlainSerializer(f, return_type=Tree)]`,
+      where `Tree` is a recursive alias with a `WrapSerializer` on its
+      levels, or a recursive `Sequence[...]` alias.
+    - Refused: `Tree = Annotated[list[Tree], PlainValidator(f)]`.
+    - Refused, though it does not end PyPy: a return type that is
+      recursive and has a serializer only on a value that does not
+      nest, such as a `field_serializer` for a date field. Citry refuses
+      any recursive return type that holds a serializer function.
+    - Fine: the same serializer without `return_type`, or a
+      `field_serializer` or `model_serializer` annotated as returning
+      `Any`. Pydantic then writes the returned value by its type,
+      without calling Python at each level.
+    - Fine: a return type that is recursive but has no serializer
+      function, such as `list[Tree]` where `Tree` is a plain recursive
+      list alias.
+    - Fine: an `AfterValidator` or `WrapValidator` on the recursive
+      type in place of the `PlainValidator`.
 
 Citry looks for these parts when the component class is defined. It
 cannot look inside a class it meets only when a call arrives: a Pydantic
@@ -827,13 +1320,24 @@ can check the write only as JSON text when the State has one of these:
 Without any of these, Citry checks the write as Python values first.
 When that check accepts the write, Citry then reads it as JSON text.
 A State checked only as JSON text cannot let the browser write a
-recursive class ([nesting limit](#check-event-data)).
+recursive class, or on PyPy a recursive type of any kind
+([nesting limit](#check-event-data)).
 
 ### Use Pydantic in events { #pydantic-classes-in-events }
 
 Events needs Pydantic 2.13.0 or newer for a Pydantic v2 `data` or State
 class, including one used inside a plain `data` class. On an older
 Pydantic, defining the component raises `RuntimeError`.
+
+A Pydantic model `data` class accepts what Pydantic accepts, which is
+more than a plain class or a dataclass accepts: `"5"` and `true` pass
+for an `int` field, and a field the model does not declare is dropped
+without an error. To refuse unknown fields, set `extra="forbid"` in the
+model's `model_config`, or in the base class's for a
+[`model_base`](/concepts/inputs-and-validation/#model-base).
+`strict=True` also refuses the text a plain form sends for a number, so
+it breaks form posts. Use a dataclass or a plain class when you need
+the stricter check.
 
 Citry checks a Pydantic v2 class with the same rules as the class,
 apart from the limits on this page. A few things differ:
@@ -967,10 +1471,17 @@ do. Two things decide how much you can trust a template with:
 - **Formatting methods that follow paths.** A format string such as
   `'{0.name}'` reads attributes by name, and it skips the checks above. So
   `format` and `format_map` are blocked on every kind of string: `str`,
-  subclasses of `str` such as `Markup`, and `collections.UserString`. Every
-  method of a `string.Formatter` is blocked, and so is building an
+  subclasses of `str` such as `Markup`, `collections.UserString`, and
+  Django lazy strings such as the result of `gettext_lazy()`.
+  Reading the method is blocked as well as calling it. Every method of a
+  `string.Formatter` is blocked, and so is building an
   `operator.attrgetter` or `operator.methodcaller`. Use an f-string
   instead.
+- **Handing a blocked function to another call.** A function such as
+  `list.sort` calls its `key=` argument itself, without the sandbox's
+  checks. So a call is blocked when one of its arguments is a function
+  the sandbox blocks, such as `items.sort(key=obj.delete)` for a method
+  marked `@unsafe`.
 - **Statements.** Assignments, `del`, `import`, `raise`, `assert`,
   `async`/`await`, and `yield` are not expressions.
 - **Names the sandbox uses itself.** The sandbox's own helpers have names
@@ -1028,16 +1539,22 @@ not guaranteed to block every way out:
   can read any attribute and call any method of a context object whose name
   does not start with `_`. A secret kept in a public attribute is readable.
   A method that deletes data can be called. A database queryset in the
-  context lets a template filter it with any field lookup.
+  context lets a template filter it with any field lookup. If the
+  template passes a value from request data as a field name, as in
+  `qs.values_list(name)` or `qs.filter(**fields)`, a visitor can read or
+  test any column, including password hashes. Pick field names in
+  Python from a fixed list.
 - **Your functions can be called.** A function you put in the context is
   allowed until you block it, as shown next.
 - **Helpers that call other functions or look up names from text run
   without the checks.** The sandbox checks the calls and lookups that the
-  expression text writes. A function you put in the context that calls its
-  arguments (`map`, `functools.reduce`, the `key=` argument of `sorted`
-  or `list.sort`) or reads an attribute from a string (a `getattr`-style
-  helper, `inspect`, `importlib`, Django's `format_html`) does that work
-  unchecked. Do not put such helpers in the context.
+  expression text writes. A function you put in the context that calls
+  functions it finds in its arguments (`map`, `functools.reduce`,
+  `sorted`, `operator.call`) or reads an attribute from a string (a
+  `getattr`-style helper, `inspect`, `importlib`, Django's
+  `format_html` or `format_lazy`) does that work unchecked. The sandbox
+  blocks a call that is handed a blocked function directly, but not one
+  inside a list. Do not put such helpers in the context.
 - **Dict keys that start with `_` are not hidden.** `data['_key']` is
   blocked, but `data.get('_key')`, looping over `data`, and
   `'%(_key)s' % data` read the same item.
@@ -1045,7 +1562,13 @@ not guaranteed to block every way out:
   functions and types, not a guarantee.
 - **Time and memory are not limited.** An expression can run as long
   and use as much memory as the server process allows. To cap them, set
-  limits on the worker process that renders pages.
+  limits on the worker process that renders pages. A `Decimal` can hold
+  a huge exponent in a few characters, and a fixed-point format such as
+  `.2f`, or `%d`, writes or computes every digit. Citry refuses such
+  values in Events arguments and State writes
+  ([how](#check-event-data)); check a `Decimal` that you build from
+  other sources, such as your database or `i18n.parse.number()`, before
+  a template formats it.
 
 Put only objects and functions in the render context that you are
 comfortable letting template authors use.
@@ -1119,8 +1642,12 @@ full example.
 ## Protect the render cache { #protect-the-render-cache }
 
 Citry replays HTML from the [render cache](/performance/caching/) as it
-was stored. Anyone who can write to the cache store can put HTML into
-your pages, so protect it like your database.
+was stored. Anyone who can write to the cache store can put HTML and
+scripts into your pages, and with a store that loads entries with
+Python's `pickle`, such as the ones behind `DjangoCache` and
+`DiskCache`, run code on your server. Protect the store like your
+database; see
+[Protect private output](/performance/caching/#protect-private-output).
 
 ## Keep debug logs off { #keep-debug-logs-off-in-production }
 
@@ -1242,6 +1769,16 @@ to these:
   new `Script` or `Style`, because Citry keeps the file's hash on the
   original object.
 
+On an interactive page, Citry's browser code adds some scripts and
+stylesheets itself, such as the files of a fragment or of a component
+that appears later, and a fragment adds Citry's script when the page
+lacks it. Citry resolves these URLs against the page's own address, so a
+`<base>` tag cannot move them. A frame made with `srcdoc` has no address
+of its own, so there Citry uses the frame's base URL only when that URL
+has the frame's own scheme, host, and port, and otherwise refuses the
+file. The tags in the page's HTML still follow `<base>`, so you still
+need `base-uri`.
+
 ### Nonces in fragments { #html-fragments }
 
 When an [HTML fragment](/advanced/html-fragments/) has components that use
@@ -1256,21 +1793,114 @@ html = card.render().serialize(
 ```
 
 The fragment request is a new response, so your server must know the
-nonce of the page that sent it. For example, keep the nonce in the user's
-session when you render the page. A session holds one nonce, so when a
-user opens the app in a second tab, fragments sent to the first tab stop
-starting. Store the nonce per page if your users work in several tabs.
+nonce of the page that sent it. The page can send it. In the browser,
+[`Citry.pageNonce()`](/reference/browser-apis/#citry-page-nonce) returns
+the page's nonce. Send it in the `X-Citry-Page-Nonce` header with the
+request that loads the fragment. On the server, read it with
+`page_nonce_from_headers()` and pass it on. This works even when the
+visitor has the app open in several tabs, because each tab sends its own
+nonce:
+
+```python
+from django.http import HttpResponse
+from django.utils.cache import patch_vary_headers
+
+from citry import page_nonce_from_headers
+
+
+def card_view(request):
+    nonce = page_nonce_from_headers(request.headers)
+    html = Card().render().serialize(
+        deps_strategy="fragment",
+        csp_nonce=nonce,
+    )
+    response = HttpResponse(html)
+    # The HTML depends on the header: a cache must not give
+    # it to a request that sent another nonce, or none.
+    patch_vary_headers(response, ["X-Citry-Page-Nonce"])
+    if nonce is not None:
+        response["Cache-Control"] = "no-store"
+    return response
+```
+
+`page_nonce_from_headers()` returns `None` when the header is missing, or
+when its value does not look like a nonce: letters, digits, `+`, `/`,
+`-` and `_`, then at most two `=`, and no more than 256 characters. The
+fragment then has no nonce, and a page with a nonce-based CSP refuses to
+start it.
+
+With htmx, add the header to every request htmx sends to the page's own
+origin. Another site has no use for the nonce, so the snippet sends it
+nowhere else. htmx resolves a relative path against the page's base URL,
+which a `<base>` tag can change, so the snippet checks the path against
+both the base URL and the page's own address:
+
+```js
+document.addEventListener("htmx:configRequest", (event) => {
+  const nonce = window.Citry?.pageNonce?.();
+  if (!nonce) return;
+  const path = event.detail.path;
+  const own = location.origin;
+  try {
+    if (
+      new URL(path, document.baseURI).origin === own &&
+      new URL(path, location.href).origin === own
+    ) {
+      event.detail.headers["X-Citry-Page-Nonce"] = nonce;
+    }
+  } catch {
+    // A path that is not a valid URL gets no nonce.
+  }
+});
+```
+
+A browser passes the header on when a URL on your origin redirects to
+another site, and htmx cannot stop that. If your site has a URL that
+redirects to an address taken from the request, also check
+`new URL(path, location.href).pathname` in the snippet, so it sends the
+nonce only to the paths that return fragments.
+
+With this snippet, markup injected into the page that holds `hx-get` or
+another htmx attribute also sends the nonce, to a URL on your own site.
+It still gets back only what your view writes for that URL.
+
+Do not cache an answer that carries a nonce from the header:
+
+- A request can put any value in the header, but the value only reaches
+  the answer to that same request. A wrong nonce gives back a fragment
+  that the sender's own page refuses.
+- Another site cannot make a visitor's browser send the header to your
+  server. The browser first asks your server whether another site may
+  send that header (a CORS preflight), and stops the request unless your
+  CORS policy allows it.
+- A shared cache is the one place where the answer to one request
+  reaches another visitor.
+
+`Citry.pageNonce()`, the `X-Citry-Page-Nonce` header and
+`page_nonce_from_headers()` are Experimental.
 
 A server event can return a [`Render`](/events/actions/) as an HTML
 fragment, to a client of your own that posts the event call and inserts
 the HTML it gets back. Citry serializes that fragment itself, so it needs
-the nonce of the page that sent the call. Set `_csp_nonce` to a function
+the nonce of the page that sent the call. When the client sends
+[`Citry.pageNonce()`](/reference/browser-apis/#citry-page-nonce) in the
+`X-Citry-Page-Nonce` header, Citry uses that nonce, read as
+`page_nonce_from_headers()` reads it, and you need no setting. Citry
+lists the header in the `Vary` header of every event answer, and answers
+a call that sends it with `Cache-Control: no-store`, unless the handler
+returned its own response with a cache policy.
+
+If your client cannot send the header, set `_csp_nonce` to a function
 that takes the call's [`EventRequest`][citry.ext.events.EventRequest] and
-returns that nonce, or `None` when the page has none:
+returns that nonce, or `None` when the page has none. When it is set,
+Citry uses its answer and does not read the header, but still marks the
+answer as above:
 
 ```python
 def page_nonce(request):
-    # On Django: the nonce your app kept when it rendered the page.
+    # On Django: the nonce your app kept when it rendered
+    # the page. A session keeps one nonce, so with several
+    # tabs open, older tabs get a newer tab's nonce.
     return request.native.session.get("csp_nonce")
 
 
@@ -1278,6 +1908,11 @@ citry = Citry(
     extensions_defaults={"events": {"_csp_nonce": page_nonce}},
 )
 ```
+
+Code that runs event calls itself, through
+[`EventsDispatcher`][citry.ext.events.EventsDispatcher] instead of Citry's
+HTTP routes, must mark its answers the same way when it passes the
+request's headers on.
 
 Citry calls the function once for each call it answers with such a
 fragment. `Citry(...)` raises `ValueError` when the setting is not a plain
@@ -1293,16 +1928,51 @@ handler's own URL gets plain HTML without Vue, so the setting only adds
 the nonce to that HTML's inline styles.
 
 Citry's browser code reads the nonce on its own script tag when it loads.
-It starts a fragment only when the fragment carries that same nonce, so
-injected markup cannot start a fake fragment that loads its own scripts. A
-fragment without the nonce does not start, and the browser console shows
-an error. When a fragment starts, Citry puts the page's nonce on every
-script, inline style, and stylesheet link the fragment adds.
+`serialize(csp_nonce=...)` puts the nonce on the fragment's tag and into
+its JSON data. Citry starts a fragment only when both the tag and the JSON
+carry the page's nonce. Injected markup cannot know the nonce, so it
+cannot start a fake fragment that loads its own scripts. A fragment
+without the nonce does not start, and the browser console shows an error.
+A nonce that something else adds to the tag alone, such as middleware
+that rewrites the HTML, is not enough. When a fragment starts, Citry puts
+the page's nonce on every script, inline style, and stylesheet link the
+fragment adds.
 
-Citry can check only a nonce that its own script tag carries. When that tag
-has none, for example under a hash-based policy, Citry starts every
-fragment in the page. Under `'strict-dynamic'`, the scripts such a fragment
-names then run too, so give pages that receive fragments a nonce policy.
+When Citry's own script tag has no nonce, for example under a hash-based
+policy or on a page without a policy, Citry has nothing to compare. It
+then starts a fragment it finds in the page only when:
+
+- every script the fragment names is a file Citry serves from the page's
+  own origin (its scheme, host, and port), under the same URL path as
+  Citry's own script: a component's code, or a file served with
+  `local_files = "serve"`;
+- the fragment sends its server events and its requests for translated
+  messages to Citry's own routes on the page's origin;
+- the fragment mounts into the element Citry wrote for it.
+
+Otherwise the fragment does not start, and the browser console shows an
+error. A fragment that names a `Script(url=...)` dependency, or any other
+file that Citry does not serve, does not start on such a page. Start it
+from your own script with
+[`Citry.fragments.load()`](/reference/browser-apis/#citry-fragments-load),
+or give the page a nonce-based CSP.
+
+Citry accepts these files only from the page's origin, even when its own
+script loaded from somewhere else. A hash-based policy lets the
+browser run Citry's script from any address whose file has the right
+hash, so injected markup could run a copy of it from another site, or
+move Citry's own tag there with a `<base>` tag. Citry's checks still hold
+then. A CDN that serves only Citry's script from another host works, as
+long as it serves the script under the same path, such as
+`/citry/citry.js`. A CDN that also rewrites the file URLs inside the
+fragment, or serves Citry's files under another path, does not. Give
+such pages a nonce-based CSP.
+
+On a page without a nonce, injected markup can still start a fake
+fragment of your own components, with data it chooses. If visitors can
+also put files on your own site, at a path they choose, injected markup
+can make such a fragment load them. Give pages that receive fragments a
+nonce-based CSP.
 
 Under `security_csp="strict"`, a fragment does not load Citry's browser
 code, so insert it only into a page that already has it.
@@ -1310,10 +1980,10 @@ code, so insert it only into a page that already has it.
 ### App data needs the nonce
 
 An interactive page sends its data, such as the rows of a table, as JSON in
-a script tag. Citry puts the nonce on that tag too. The browser does not
-need it there, but Citry's browser code does: it starts the page only from
-data that carries the same nonce as its own script, so injected markup
-cannot supply fake data.
+a script tag. Citry puts the nonce on that tag and into its JSON. The
+browser does not need it there, but Citry's browser code does: it starts
+the page only from data whose tag and JSON carry the same nonce as its own
+script, so injected markup cannot supply fake data.
 
 ## Check output for CSP { #choose-a-csp-compatibility-mode }
 
@@ -1440,6 +2110,14 @@ email_html = page.render().serialize(
 
 Any other value raises `ValueError`.
 
+An Events handler can also answer a [plain form
+post](/events/routes/#keep-a-form-working-without-javascript), or a link
+that opens a `GET` handler, with an HTML page. That page has no Citry
+runtime, so Citry writes it with `"omit"` when the app's mode is
+`"allow"`, `"warn"` or `"omit"`. When the app's mode is `"forbid"`, the
+page keeps `"forbid"`, and a page that needs JavaScript fails with a 500
+error.
+
 Citry looks for these when it decides what needs JavaScript: Vue and Events
 bindings that are in use, executable scripts, native `on*` attributes,
 `javascript:` URLs (including the ones an SVG `<animate>` or `<set>` writes
@@ -1448,19 +2126,31 @@ into a link, as [described for
 scripts through `iframe srcdoc` or a data URL. Citry checks every data
 URL the page loads or opens as a document: in an `iframe`, `frame`,
 `object`, or `embed`, in a link or form (`href`, `xlink:href`, `action`,
-`formaction`, and the value of an SVG animation of a link, since any link
-can open in a frame), and in a `<meta http-equiv="refresh">`. It reads an HTML data URL, and counts any
+`formaction`, the `href` of a MathML element, and the value of an SVG
+animation of a link, since any link can open in a frame), and in a
+`<meta http-equiv="refresh">`. It reads an HTML data URL, and counts any
 other type as needing JavaScript, with or without a script, because the
 browser runs the scripts of an SVG or other XML document. A data URL of
-plain text, CSS, CSV, JSON, an image, audio, video, a font, a PDF, or
-`application/octet-stream` does not count. An HTML data URL counts when
+plain text, CSS, CSV, JSON, or a PNG, GIF, JPEG, BMP or ICO image does
+not count. WebKit, the engine Safari uses, shows a data URL as HTML when
+it cannot display the type, such as a font or `application/octet-stream`,
+so every other type counts. That includes a listed type written with a
+control character, such as a form feed, because the browser keeps the
+character in the type. An `object` or `embed` whose
+`type` attribute names anything other than HTML or one of these types
+counts every data URL as needing JavaScript. An HTML data URL counts when
 it has a script or when Citry cannot read it, such as invalid base64 or
 any text outside plain ASCII, because a browser can read that text in
 another encoding. Write such text in the document as a percent-encoded
 reference, such as `%26%23233;` for `é`. A raw `#` would end the document.
-A download link (`<a download>`) counts too, so give a file you
-offer for download one of those types, such as
-`application/octet-stream`, or serve it from a URL. It checks dependencies
+A download link (`<a download>` or `<area download>`) downloads the
+file instead of showing it, so there plain text, CSS, CSV, JSON, an
+image, audio, video, a font, a PDF, or `application/octet-stream` does
+not count. Give a file you offer for download one of those types, or
+serve it from a URL. On an SVG `<a>`, or inside an `iframe srcdoc`
+document, a download link follows the shorter list above. Chromium keeps
+a tab or line break written inside a data URL, where other browsers drop
+it, so Citry reads an HTML data URL both ways. Citry checks dependencies
 and HTML after extensions have changed them. An `Events` method that no
 template calls does not count.
 
@@ -1562,11 +2252,30 @@ meaning quirks mode, and Firefox always reads it in standards mode.
 In an interactive component, Vue inserts some HTML, such as `Markup` or a
 `<c-raw>` block, as one opaque HTML block: a piece of HTML that Vue does
 not read itself. Vue builds that block in the browser inside a
-`<template>`. Chromium reads the HTML inside a `<noscript>` there as real
-elements, which load and run once Vue moves them into the page. So
+`<template>`. Chromium and WebKit read the HTML inside a `<noscript>`
+there as real elements, which load and run once Vue moves them into the page. So
 Citry's check also reads a page with tags inside a `<noscript>` that way,
 and reports a handler or script there. Remove the handler or script from
 the `<noscript>`.
+
+With or without the output checks, a `Markup` value that holds a
+`<noscript>` raises `ValueError` in an interactive component, including
+inside a `#c-ignore` or `v-pre` element, and Citry's browser code refuses
+such a block too. A `<noscript>` you write yourself in a `<c-raw>` block
+or in those contents is not refused, so keep handlers and scripts out of
+that `<noscript>`.
+
+Browsers do not agree on what a `</form>` closes while an element opened
+inside the form is still open. In a page, Chromium, Firefox and WebKit
+close only the form. When a script sets the HTML on a `<template>`,
+WebKit, the engine Safari uses, closes every element opened inside the
+form too. Inside a `<template>` written in the page, which includes a
+declarative shadow root (`<template shadowrootmode>`) that the browser
+shows as soon as the page loads, Chromium leaves the form open when a
+`<div>`, `<p>` or similar element is still open inside it. Citry's check
+reads a page with a `</form>` each of these ways and reports a script that
+any of them finds. Close every element inside a form before its `</form>`
+to avoid the difference.
 
 If a reading reports a script or handler that you wrote on purpose, move
 it into `Component.js`, or into structured
@@ -1755,6 +2464,12 @@ cross-origin:
 In both setups, the browser refuses a file whose response lacks
 `Access-Control-Allow-Origin`. Configure the proxy or CDN to pass the
 header through for Citry's file URLs, or to add it.
+
+On a page whose Citry script has no CSP nonce, a Vue fragment that
+Citry finds in the page loads Citry's files only from the page's own
+origin. A CDN that rewrites the file URLs inside the fragment, or serves
+Citry's script under another path, stops such fragments from starting;
+see [Nonces in fragments](#html-fragments).
 
 The header is safe on these routes: they return the same public files to
 every caller and never read cookies. Citry's event, message, and preview

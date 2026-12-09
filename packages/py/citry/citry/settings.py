@@ -834,7 +834,17 @@ class CitrySettings:
             one-element list. ``None`` (the default) means no
             secret is set. Django projects can reuse ``SECRET_KEY``
             and any ``SECRET_KEY_FALLBACKS`` by passing
-            ``citry.contrib.django.secret()``.
+            ``citry.contrib.django.secret()``. Citry also uses it to make
+            the key for the URLs of the stylesheets that ``css_data()``
+            produces, so nobody can work out such a URL from a guessed
+            value. Set a secret whenever ``cache`` is set and
+            ``css_data()`` returns values that differ between visitors;
+            without one, Citry logs a warning the first time it builds
+            such a URL. When old and new workers run at the same time
+            during a deploy, add a new secret as the second entry first,
+            and move it to the front in a later deploy: a worker that
+            does not hold a secret yet refuses the State and stylesheet
+            URLs made with it.
         event_result_resolvers: Experimental. Result resolvers for the Events
             extension.
             When an event handler returns a value, citry converts it into the
@@ -865,7 +875,8 @@ class CitrySettings:
     lint: LintSettings = field(default_factory=LintSettings)
     # Advanced/niche settings
     id_generator: Callable[[], str] | str | None = None
-    secret: str | list[str] | None = None
+    # Kept out of repr(), so logging or printing the settings never shows the key.
+    secret: str | list[str] | None = field(default=None, repr=False)
     event_result_resolvers: Sequence[Any] = ()
     event_payload_codecs: Sequence[Any] = ()
     security_csp: SecurityCspMode = "off"
@@ -896,6 +907,14 @@ class CitrySettings:
         _validate_security_script_integrity(self.security_script_integrity)
         if type(self.ssr) is not bool:
             raise TypeError("Citry ssr must be a bool.")
+        # Rendering treats any value Python reads as false as "off", so None
+        # from an unset environment variable, 0 or "" would turn the sandbox
+        # off silently. An exact type check makes such a value fail here.
+        if type(self.sandbox_expressions) is not bool:
+            raise TypeError(
+                "Citry sandbox_expressions must be a bool (True or False),"
+                f" got {type(self.sandbox_expressions).__name__}."
+            )
         # An exact int check keeps True/False and floats from passing as a
         # count, and a negative count has no meaning as a page size.
         if type(self.ssr_element_threshold) is not int:

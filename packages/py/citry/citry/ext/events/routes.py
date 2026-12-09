@@ -48,6 +48,7 @@ from urllib.parse import quote, urlsplit
 
 from citry._hashed_runtime import is_content_digest, not_found
 from citry._owned_resource import CSS_CONTENT_TYPE, JAVASCRIPT_CONTENT_TYPE, _OwnedResource
+from citry._page_nonce import PAGE_NONCE_HEADER
 from citry._protocol.events import (
     ProtocolValueError,
     add_route_identity,
@@ -55,9 +56,9 @@ from citry._protocol.events import (
     build_rejected_call_envelope,
     validate_result_envelope,
 )
-from citry._urls import url_scheme
+from citry._urls import url_scheme_and_rest
 from citry.ext.dependencies.routes import SHARED_RUNTIME
-from citry.ext.events.codecs import decode_request
+from citry.ext.events.codecs import STATE_TOKEN_HEADER, decode_request
 from citry.ext.events.csrf import build_csrf_check
 from citry.ext.events.dispatcher import EventRequest, EventsDispatcher, TransportContext
 from citry.ext.events.errors import EventError, wire_error
@@ -295,7 +296,7 @@ def _serve_call(
     """One events HTTP request through the sync dispatcher: decode, dispatch, translate back to HTTP."""
     prepared = _prepare_dispatch(request, citry, url_component=url_component, url_event=url_event)
     if isinstance(prepared, RouteResponse):
-        return prepared
+        return _early_refusal(prepared, request)
     outcome = dispatcher.dispatch(
         prepared.envelope,
         prepared.ctx,
@@ -324,7 +325,7 @@ async def _serve_call_async(
     """
     prepared = _prepare_dispatch(request, citry, url_component=url_component, url_event=url_event)
     if isinstance(prepared, RouteResponse):
-        return prepared
+        return _early_refusal(prepared, request)
     outcome = await dispatcher.dispatch_async(
         prepared.envelope,
         prepared.ctx,
@@ -334,6 +335,18 @@ async def _serve_call_async(
         csrf_check=prepared.csrf_check,
     )
     return _respond(request, outcome, batch=prepared.batch, compat=prepared.compat)
+
+
+def _early_refusal(response: RouteResponse, request: RouteRequest) -> RouteResponse:
+    """
+    Mark a refusal sent before dispatch like any other answer.
+
+    It can depend on the request headers, such as a State token header that
+    differs from the query parameter, and a GET answer is kept out of
+    caches, as a dispatched one is.
+    """
+    refused = _with_no_store(response) if request.method == "GET" else response
+    return _with_cache_marks(refused, request)
 
 
 def _prepare_dispatch(
@@ -447,7 +460,8 @@ def _respond(
     """Translate the dispatcher's outcome (a result envelope or the escape hatch) into the HTTP response."""
     if isinstance(outcome, RouteResponse):
         # The RouteResponse escape hatch (per-event route only).
-        return _with_no_store(outcome) if request.method == "GET" else outcome
+        response = _with_no_store(outcome) if request.method == "GET" else outcome
+        return _with_cache_marks(response, request)
 
     if compat:
         response = _compat_response(outcome, request)
@@ -461,7 +475,105 @@ def _respond(
         )
     # GET handlers are cacheable in principle but served no-store until GET
     # caching lands (design 3.5 and section 16).
-    return _with_no_store(response) if request.method == "GET" else response
+    response = _with_no_store(response) if request.method == "GET" else response
+    return _with_cache_marks(response, request)
+
+
+def _with_cache_marks(response: RouteResponse, request: RouteRequest) -> RouteResponse:
+    """
+    Keep caches from giving one visitor's answer to another.
+
+    ``Vary`` lists the request headers that carry one visitor's values into
+    the answer: the page nonce, which a Render may carry and which belongs
+    to one tab, and on a GET call the State token. Citry's own GET URLs hold
+    a fresh request ID, so no cache shares their answers; a client of the
+    app's own may send a stable URL, though, and some CDNs ignore ``Vary``.
+    So when such a call sends its token in the ``X-Citry-State-Token``
+    header and the handler lets caches keep the answer, only the visitor's
+    own browser may.
+    """
+    is_get = request.method == "GET"
+    if is_get and request.headers.get(STATE_TOKEN_HEADER):
+        response = _private_cache_policy(response)
+    varied = (PAGE_NONCE_HEADER, STATE_TOKEN_HEADER) if is_get else (PAGE_NONCE_HEADER,)
+    return _with_page_nonce_marks(response, sent=PAGE_NONCE_HEADER in request.headers, varied=varied)
+
+
+# Cache-Control directives a browser's own cache may follow, without and with
+# a number of seconds. Everything else is dropped: `public`, `s-maxage`, and a
+# `private` that names fields, which still lets a shared cache keep the rest.
+_BROWSER_CACHE_FLAGS = frozenset({"must-revalidate", "no-transform", "immutable"})
+_BROWSER_CACHE_SECONDS = frozenset({"max-age", "stale-while-revalidate"})
+# Headers that set the policy of a CDN alone; a CDN that reads one ignores
+# Cache-Control. RFC 9213 also lets a CDN name its own `<vendor>-CDN-Cache-Control`.
+_CDN_CACHE_HEADERS = frozenset({"surrogate-control", "edge-control", "x-accel-expires"})
+
+
+def _private_cache_policy(response: RouteResponse) -> RouteResponse:
+    """Turn a handler's cache policy into one that only the visitor's browser may follow."""
+    headers: list[tuple[str, str]] = []
+    for name, value in response.headers:
+        lowered = name.lower()
+        if lowered in _CDN_CACHE_HEADERS or lowered.endswith("cdn-cache-control"):
+            continue
+        if lowered == "cache-control":
+            headers.append((name, _private_cache_control(value)))
+        else:
+            headers.append((name, value))
+    return RouteResponse(
+        content=response.content,
+        content_type=response.content_type,
+        status=response.status,
+        headers=tuple(headers),
+    )
+
+
+def _private_cache_control(value: str) -> str:
+    """The ``Cache-Control`` value ``private`` plus the handler's directives a browser cache may follow."""
+    kept: list[str] = []
+    for item in _split_cache_directives(value):
+        name, has_argument, argument = item.partition("=")
+        directive = name.strip().lower()
+        argument = argument.strip()
+        if directive == "no-store":
+            return "no-store"
+        if directive == "no-cache":
+            # A `no-cache` that names fields binds every cache, and browsers
+            # often read it as the bare form; the bare form is never looser.
+            if "no-cache" not in kept:
+                kept.append("no-cache")
+        elif directive in _BROWSER_CACHE_FLAGS and not has_argument:
+            kept.append(directive)
+        elif directive in _BROWSER_CACHE_SECONDS and argument.isascii() and argument.isdigit():
+            kept.append(f"{directive}={argument}")
+    return ", ".join(["private", *kept])
+
+
+def _split_cache_directives(value: str) -> list[str]:
+    """
+    Split a ``Cache-Control`` value at the commas outside quoted strings.
+
+    One pass over the characters, so a long value a handler built costs
+    time in step with its length.
+    """
+    items: list[str] = []
+    current: list[str] = []
+    quoted = False
+    escaped = False
+    for char in value:
+        if escaped:
+            escaped = False
+        elif quoted and char == "\\":
+            escaped = True
+        elif char == '"':
+            quoted = not quoted
+        elif char == "," and not quoted:
+            items.append("".join(current))
+            current = []
+            continue
+        current.append(char)
+    items.append("".join(current))
+    return [item for item in items if item.strip()]
 
 
 def _encode_envelope(envelope: Mapping[str, Any]) -> tuple[str, Mapping[str, Any]]:
@@ -669,8 +781,14 @@ def _resolve_redirect_url(url: str, request: RouteRequest) -> str:
     resolves the URL against the posting page first. The page comes from
     the ``Referer`` header, the only place a plain form post names it.
 
-    A URL that does not depend on the page (it has a scheme, or starts with
-    ``/`` or ``\``, which browsers read like ``/``) passes through as is.
+    A URL that does not depend on the page passes through as is: it starts
+    with ``/`` or ``\`` (which browsers read like ``/``), or it has a scheme
+    other than the page's own, or a ``/`` or ``\`` right after its scheme.
+    A URL with the page's own scheme and nothing like that after the colon,
+    such as ``http:next`` on an ``http:`` page, is relative: the browser
+    reads it as ``next``. It is resolved like a relative URL when the
+    Referer has the same scheme.
+
     When the request has no Referer, or one from another host, the URL also
     passes through unchanged and the browser resolves it against the handler
     URL. That is right when someone opens a ``GET`` handler URL directly, so
@@ -684,8 +802,26 @@ def _resolve_redirect_url(url: str, request: RouteRequest) -> str:
     stripped = url.lstrip(_URL_LEADING_STRIP).translate({9: None, 10: None, 13: None})
     # The shared reader rather than urlsplit, which raises on some non-ASCII
     # hosts and would turn the redirect into a 500.
-    if url_scheme(stripped) is not None or stripped.startswith(("/", "\\")):
+    scheme_and_rest = url_scheme_and_rest(stripped)
+    # The scheme a URL such as "http:next" must share with the page to be
+    # relative to it; None for a URL written without a scheme.
+    shared_scheme: str | None = None
+    if scheme_and_rest is not None:
+        scheme, rest = scheme_and_rest
+        # A "/" or "\" right after the colon does not depend on the page's
+        # path: two of them start a host, and one starts a path from the
+        # site root, which the browser reads the same against the handler
+        # URL. Redirect refuses every other scheme before this runs.
+        if scheme not in ("http", "https") or rest.startswith(("/", "\\")):
+            return url
+        shared_scheme = scheme
+        # The text after the colon, with tab, LF and CR already removed, is
+        # the relative URL the browser reads.
+        reference = rest
+    elif stripped.startswith(("/", "\\")):
         return url
+    else:
+        reference = stripped
 
     referer = request.headers.get("referer") or ""
     try:
@@ -699,10 +835,14 @@ def _resolve_redirect_url(url: str, request: RouteRequest) -> str:
     # CSRF check (enforce_floor) does for Origin: a page from another site is
     # not the page this redirect is relative to.
     if base.scheme in ("http", "https") and base.netloc and base.netloc.lower() == host:
+        # "http:next" on an https page names the host "next", so it does not
+        # depend on the page; the browser reads the Location the same way.
+        if shared_scheme is not None and shared_scheme != base.scheme:
+            return url
         # Answer with the absolute URL: the base is the visitor's own page on
         # this host, and an absolute Location keeps a page path such as
         # "//other/x" from turning the result into a link to another host.
-        return _join_like_a_browser(base, stripped)
+        return _join_like_a_browser(base, reference)
 
     # A GET handler URL opened directly is the page itself, so resolving
     # against it is correct. One warning per handler and URL is enough to
@@ -805,6 +945,43 @@ def _encode_location(url: str) -> str:
     url = url.strip(_URL_LEADING_STRIP).translate({9: None, 10: None, 13: None})
     url = _LONE_SURROGATE.sub("\ufffd", url)
     return quote(url, safe=_LOCATION_SAFE)
+
+
+def _with_page_nonce_marks(
+    response: RouteResponse, *, sent: bool, varied: tuple[str, ...] = (PAGE_NONCE_HEADER,)
+) -> RouteResponse:
+    """
+    List ``varied`` in ``Vary``, and keep a nonce answer out of every cache.
+
+    Every answer lists ``X-Citry-Page-Nonce`` in ``Vary``: whether the call
+    sent the header changes the answer, so a cache must not give an answer
+    made without it to a call that sent one, or the other way round. When the
+    call ``sent`` the header, ``no-store`` also keeps every cache from storing
+    the answer, unless the handler set its own cache policy. Any ``Vary`` the
+    handler set is extended rather than repeated, because the Django adapter
+    refuses a repeated header name. ``varied`` names the request headers to
+    list, ``X-Citry-Page-Nonce`` first.
+    """
+    with_no_store = _with_no_store(response) if sent else response
+    headers: list[tuple[str, str]] = []
+    has_vary = False
+    for name, value in with_no_store.headers:
+        merged = value
+        if name.lower() == "vary":
+            has_vary = True
+            listed = {item.strip().lower() for item in value.split(",")}
+            if "*" not in listed:
+                missing = [header for header in varied if header.lower() not in listed]
+                merged = ", ".join([value, *missing])
+        headers.append((name, merged))
+    if not has_vary:
+        headers.append(("Vary", ", ".join(varied)))
+    return RouteResponse(
+        content=with_no_store.content,
+        content_type=with_no_store.content_type,
+        status=with_no_store.status,
+        headers=tuple(headers),
+    )
 
 
 def _with_no_store(response: RouteResponse) -> RouteResponse:
