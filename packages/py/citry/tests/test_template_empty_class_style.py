@@ -22,7 +22,7 @@ import re
 import pytest
 
 from citry import Citry, Component, Extension, merge_attrs
-from citry.attrs import TEMPLATE_EMPTY_VALUE, format_attrs, hide_template_empty_values, template_attr_value
+from citry.attrs import TEMPLATE_EMPTY_VALUE, format_attrs, template_attr_value
 
 
 def _strip_cid(html: str) -> str:
@@ -328,15 +328,48 @@ def test_input_hook_sees_the_compiled_true_on_a_dynamic_element(action: str, exp
     assert f"<main>{expected}</main>" in html
 
 
-class _Lazy:
-    """Evaluates when asked for its class, as Django's lazy objects do."""
+def test_rendering_does_not_evaluate_a_lazy_input() -> None:
+    asked: list[str] = []
 
-    @property
-    def __class__(self):
-        raise AssertionError("A lazy input was evaluated.")
+    class Lazy:
+        """
+        Stands in for a Django lazy object, which evaluates itself when
+        Python asks for its `__class__` (as `isinstance()` does).
+        Records each ask.
+        """
 
+        @property
+        def __class__(self) -> type:  # type: ignore[override]
+            asked.append("__class__")
+            return Lazy
 
-def test_hiding_the_marker_does_not_evaluate_a_lazy_input():
-    values = {"token": _Lazy()}
+    class Probe(Extension):
+        name = "probe"
 
-    assert hide_template_empty_values(values) == ()
+        # Implementing this hook makes Citry check every component input for
+        # the compiled-empty marker. The body stays empty because only the
+        # hook's presence matters here.
+        def on_component_input(self, ctx):
+            pass
+
+    engine = Citry(autodiscover=False, extensions=[Probe])
+
+    class Child(Component):
+        citry = engine
+        template = """
+          <span>x</span>
+        """
+
+    class Page(Component):
+        citry = engine
+        template = """
+          <main><c-child c-token="token" /></main>
+        """
+
+        def template_data(self, kwargs, slots) -> dict[str, object]:
+            return {"token": kwargs["token"]}
+
+    html = _strip_cid(str(Page(token=Lazy())))
+
+    assert asked == []
+    assert "<span>x</span>" in html

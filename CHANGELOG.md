@@ -1,5 +1,15 @@
 # Release notes
 
+## Unreleased
+
+### Fixes
+
+- Passing the CSRF token or `request.user` to a component no longer
+  makes Django set the CSRF cookie or add `Vary: Cookie` to the page,
+  which stopped a cache from serving one copy to every visitor. This
+  affected you only if an extension you install implements
+  `on_component_input`; Citry's own extensions do not.
+
 ## v1.3.0
 
 Citry 1.3.0 is a security release. In Events, it fixes these problems:

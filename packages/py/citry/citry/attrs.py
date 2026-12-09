@@ -449,7 +449,8 @@ def hide_template_empty_values(values: dict[str, Any]) -> tuple[str, ...]:
     """
     # By type, not `isinstance()`: that falls back on `value.__class__`, which a
     # lazy object (Django's CSRF token or user) evaluates when asked, and this
-    # looks at every input of every component.
+    # looks at every input of every component when an extension implements
+    # `on_component_input`.
     names = tuple(name for name, value in values.items() if issubclass(type(value), _TemplateEmptyValue))
     for name in names:
         dict.__setitem__(values, name, True)  # noqa: FBT003 - the value the compiler gives it
