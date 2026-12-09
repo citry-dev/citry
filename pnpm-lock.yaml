@@ -37,8 +37,8 @@ importers:
         specifier: 5.51.4
         version: 5.51.4
       vnu-jar:
-        specifier: 26.11.28
-        version: 26.11.28
+        specifier: 26.11.9
+        version: 26.11.9
 
   docs_site/_internal/frontend:
     devDependencies:
@@ -4262,8 +4262,8 @@ packages:
       yaml:
         optional: true
 
-  vnu-jar@26.11.28:
-    resolution: {integrity: sha512-Y45W9C1/HXmfPIxBEh2fY+H5sJMUmwrF5qFxB2AzFTWO8Nj1mOy4lBT8zcB2WpeUvJolQoXGexsgi//n+benPA==}
+  vnu-jar@26.11.9:
+    resolution: {integrity: sha512-mXsEYDgSnulRfMruWYXt7qcLY6Xkai+FbeZUeE1rHgke0u9OJsQv3stwPlzlsyRpThS+XxCIfjc0PXxrOxFmmA==}
     engines: {node: '>=18'}
     hasBin: true
 
@@ -8333,7 +8333,7 @@ snapshots:
       terser: 5.51.4
       yaml: 2.9.1
 
-  vnu-jar@26.11.28: {}
+  vnu-jar@26.11.9: {}
 
   vscode-jsonrpc@10.0.0: {}
 
