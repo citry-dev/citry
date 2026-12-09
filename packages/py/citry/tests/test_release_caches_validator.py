@@ -6,7 +6,7 @@ import pytest
 from scripts.validators import release_caches
 
 _REPO = Path(__file__).resolve().parents[4]
-_UV = "astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2"
+_UV = "astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d"
 _LABEL = ".github/workflows/py--demo--publish.yml job build"
 
 

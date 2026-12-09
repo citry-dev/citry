@@ -46,10 +46,10 @@ _CORE_CRATES = (
 _MATURIN_ACTION = "PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b"
 _RUST_ACTION = "dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8"
 _PYPI_ACTION = "pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086"
-_UV_ACTION = "astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2"
+_UV_ACTION = "astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d"
 _SCCACHE_ACTION = "mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba"
 _RUST_CACHE_ACTION = "Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0"
-_PNPM_ACTION = "pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413"
+_PNPM_ACTION = "pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115"
 
 
 def check() -> list[str]:
