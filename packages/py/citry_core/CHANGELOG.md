@@ -13,6 +13,9 @@
   - A name that holds a quote, such as the directive `v-foo:a"b`, now
     fails to compile with an error. Before, it compiled to JavaScript
     that did not run.
+- Building citry-core from its source distribution now needs Rust 1.100
+  or newer, up from 1.97, because vize 0.868.0 needs it. Installs that
+  use a prebuilt wheel need no Rust.
 - citry-core now builds with `serde_json` 1.0.157, which fixes three
   `serde_json` security advisories (RUSTSEC-2026-0649,
   RUSTSEC-2026-0650 and RUSTSEC-2026-0659).

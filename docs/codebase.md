@@ -62,9 +62,9 @@ As such, the Rust crates are ideal for:
 
 ### Prerequisites
 
-- **Rust**: Install via [rustup](https://rustup.rs/). Vendored Ruff requires
-  Rust 1.97 or higher, and this repository builds with one dated nightly that
-  rustup selects for you.
+- **Rust**: Install via [rustup](https://rustup.rs/). The vize compiler
+  crates require Rust 1.100 or higher, and this repository builds with one
+  dated nightly that rustup selects for you.
 - **Python**: 3.11 or higher
 - **UV**: Fast Python package installer (recommended)
 - **Node.js and [pnpm](https://pnpm.io/)**: needed for the gate's Node-based
@@ -79,8 +79,9 @@ As such, the Rust crates are ideal for:
 
 ### Installing and Managing Rust
 
-This codebase uses **Rust edition 2024**, and vendored Ruff requires Rust 1.97
-or higher. The edition and minimum version are both available on stable Rust.
+This codebase uses **Rust edition 2024**, and the vize compiler crates require
+Rust 1.100 or higher (vendored Ruff needs 1.97). The edition and minimum version
+are both available on stable Rust.
 For development, the repository names one dated nightly, written
 `nightly-YYYY-MM-DD`, in [`rust-toolchain.toml`](../rust-toolchain.toml).
 Every machine and CI job then builds with the same compiler, and a new nightly
@@ -88,7 +89,7 @@ reaches the project only when someone moves that date on purpose (see
 [Moving the Rust nightly date](#moving-the-rust-nightly-date)).
 
 The published `citry-core` wheels, the docs release build and the
-example-project tests use the minimum version, Rust 1.97.0, so moving the
+example-project tests use the minimum version, Rust 1.100.0, so moving the
 nightly date does not change what users install. Most Python and docs CI
 jobs install a citry-core wheel built with the nightly (see
 [CI Dependencies](#ci-dependencies)). Inside the checkout, `rust-toolchain.toml`
@@ -3337,7 +3338,7 @@ compile nothing unless no run has cached a wheel for the current Rust
 sources. `repo--docs-release.yml` installs the shared wheel for its checkout
 of `main` too, but its `build-tag` step then syncs the release tag in a
 separate worktree, which compiles that tag's extension. For that build it
-keeps the minimum supported Rust version (`RUSTUP_TOOLCHAIN=1.97.0`) and
+keeps the minimum supported Rust version (`RUSTUP_TOOLCHAIN=1.100.0`) and
 `sccache`'s GitHub Actions backend. It also keeps the
 `docs-citry-core-py314` Rust cache, which omits the job ID and is saved
 even when a later step fails. That cache holds only the main checkout's
@@ -3423,7 +3424,7 @@ The workflow also builds one
 pinned by the playground. That browser wheel is another build of
 `citry-core`, not a package dependency.
 
-The qualification uses Rust 1.97.0, Maturin 1.16.0, and Cargo's
+The qualification uses Rust 1.100.0, Maturin 1.16.0, and Cargo's
 performance-qualified `release-wheel` profile: fat LTO, one codegen unit, and
 no debug information in the stripped distribution build. The four-way
 profile/ABI comparison and keep/drop decision are recorded in
@@ -3433,7 +3434,7 @@ runner-image change cannot silently add or remove a wheel. Runnable wheels are
 installed and exercised in their build jobs: every supported interpreter on
 Linux x86_64 and Windows, plus the oldest and newest CPython on macOS. The
 remaining cross-architecture wheels receive the same static inspection. The
-sdist job rebuilds outside the checkout with the declared Rust 1.97 minimum and
+sdist job rebuilds outside the checkout with the declared Rust 1.100 minimum and
 exercises the resulting wheel before uploading the sdist.
 
 Each builder keeps its output in a separate directory. The final qualification

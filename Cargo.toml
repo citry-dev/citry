@@ -13,7 +13,7 @@ resolver = "2"
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.97"
+rust-version = "1.100"
 authors = ["Juro Oravec <juro@citry.dev>"]
 license = "MIT"
 homepage = "https://citry.dev"
