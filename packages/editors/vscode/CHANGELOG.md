@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The extension bundles vscode-languageclient 12.0.0, which fixes how it
+  reacts when citry-lsp closes its connection while the extension is
+  starting or restarting it.
+
 ## 1.0.1 - 2026-11-20
 
 - Searches on the VS Code Marketplace and Open VSX for Django, FastAPI,
