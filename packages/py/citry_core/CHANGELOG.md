@@ -5,22 +5,16 @@
 ### Changed
 
 - Vue templates now compile with vize 0.868.0, the Rust port of Vue's
-  compiler, up from 0.420.0. Citry's own fixes to vize carry over, so
-  the code it writes for a template stays the same except where vize
-  now follows Vue more closely:
-  - `v-on="listeners"` on a component call passes an event name with a
-    capital letter, such as `fooBar`, to the child as `onFooBar`, so
-    the child's `emit("fooBar")` reaches it, as in Vue.
-  - A table cell written directly inside a `<tbody>`, with no `<tr>`
-    around it, makes the server write that `<tbody>` empty, and Vue
-    fills it in the browser. Write the `<tr>` to keep the server's
-    HTML. A row or cell written directly in a `<table>` renders on the
-    server as before.
-- The Rust dependencies now include `serde_json` 1.0.157, which clears
-  RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659 in
-  dependency scanners. Citry was not affected by them: it does not turn
-  on `serde_json`'s `raw_value` feature and reads no map with `bool`
-  keys.
+  compiler, up from 0.420.0. Citry keeps its own fixes to vize. Two
+  results change, because vize now follows Vue more closely:
+  - `v-on="listeners"` on a component call delivers an event named with
+    a capital letter, such as `fooBar`, to the child's
+    `emit("fooBar")`, as in Vue.
+  - An attribute or directive name that holds a quote, such as
+    `v-foo:a"b`, fails to compile with a clear error. Such a name used
+    to compile to JavaScript that did not run.
+- citry-core now builds with `serde_json` 1.0.157, which fixes
+  RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659.
 
 ## v2.1.2
 

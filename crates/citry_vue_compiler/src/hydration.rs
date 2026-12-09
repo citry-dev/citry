@@ -1948,12 +1948,8 @@ mod tests {
 
     #[test]
     fn parser_implied_table_elements_have_paths_but_no_compiler_input_span() {
-        // The parser adds a `tbody` around the direct row and a `tbody` and a
-        // `tr` around a cell written directly in a `<table>`; the render
-        // creates them, and none was authored. A cell written directly in an
-        // authored `<tbody>` stays its child: vize adds the `tr` the browser
-        // adds only when it also adds the `tbody`, so the server leaves that
-        // `<tbody>` for Vue to fill in the browser.
+        // The parser adds a `tbody` around the direct row and a `tr` around
+        // the direct cell; the render creates both, and neither was authored.
         let template = r#"<div><table><tr><td>a</td></tr></table><table><tbody><td>b</td></tbody></table><table><td>c</td></table></div>"#;
         let artifact = compiled(template);
         let plan = &artifact.hydration_plan;
@@ -1973,6 +1969,7 @@ mod tests {
                 ("td", true),
                 ("table", true),
                 ("tbody", true),
+                ("tr", false),
                 ("td", true),
                 ("table", true),
                 ("tbody", false),

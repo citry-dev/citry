@@ -1,13 +1,14 @@
 //! Character references in Vue directive values and interpolations, on both
-//! compiler lanes.
+//! code paths.
 //!
 //! Vue decodes the references in a directive value by the HTML attribute
 //! rule, and in an interpolation (`{{ }}`) by the text rule, before it reads
 //! the JavaScript, so `@click="msg = 'Tom &amp; Jerry'"` assigns
-//! `Tom & Jerry`. Vize compiles a template on one of two lanes: the L2
-//! emitter in `vize_l4` writes it when it can, and the patched
-//! `vize_atelier_core` code generator writes it when L2 declines. Each case
-//! runs on each lane, with `prefix_identifiers` and without static hoisting,
+//! `Tom & Jerry`. Vize compiles a template on one of two code paths:
+//! the newer one (the `vize_l1_to_l2` lowering and the `vize_l4` emitter)
+//! writes it when it can, and the patched `vize_atelier_core` code
+//! generator writes it when the emitter refuses. Each case
+//! runs on each code path, with `prefix_identifiers` and without static hoisting,
 //! as Citry compiles, and expects a part of the code that
 //! `@vue/compiler-dom` 3.5.44 writes for the same template.
 
@@ -121,7 +122,8 @@ const CASES: &[(&str, &str)] = &[
     ),
 ];
 
-/// The L2 lane alone. A refusal fails the test: each case must stay on it.
+/// The newer code path alone. A refusal fails the test: each case must stay
+/// on it.
 fn emit_l2(source: &str) -> String {
     let allocator = Allocator::new();
     let options = DomEmitOptions {
@@ -131,10 +133,10 @@ fn emit_l2(source: &str) -> String {
     };
     emit_dom_source_with_options(&allocator, source, LegacyCaps::VUE3, &options)
         .map(|emitted| emitted.assembled().to_string())
-        .unwrap_or_else(|error| panic!("L2 refused {source:?}: {error:?}"))
+        .unwrap_or_else(|error| panic!("vize_l4 refused {source:?}: {error:?}"))
 }
 
-/// The `vize_atelier_core` lane alone, with L2 turned off.
+/// The `vize_atelier_core` code path alone, with the newer one turned off.
 fn emit_shipped(source: &str) -> String {
     let allocator = Allocator::new();
     let options = DomCompilerOptions {
@@ -149,7 +151,7 @@ fn emit_shipped(source: &str) -> String {
 }
 
 #[test]
-fn the_s2_lane_decodes_as_vue_compiler_dom() {
+fn the_newer_code_path_decodes_as_vue_compiler_dom() {
     for (source, expected) in CASES {
         let output = emit_l2(source);
         assert!(
@@ -160,7 +162,7 @@ fn the_s2_lane_decodes_as_vue_compiler_dom() {
 }
 
 #[test]
-fn the_vize_atelier_core_lane_decodes_as_vue_compiler_dom() {
+fn the_vize_atelier_core_code_path_decodes_as_vue_compiler_dom() {
     for (source, expected) in CASES {
         let output = emit_shipped(source);
         assert!(

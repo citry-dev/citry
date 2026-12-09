@@ -6,9 +6,10 @@
 //! ([`LowerPolicy::with_implied_table_sections`]: HTML documents, and Vapor
 //! templates that `innerHTML` parses again) gets them. Then direct rows under
 //! a table gain an implicit `tbody`, and direct cells under that synthesized
-//! section gain an implicit `tr`; cells under an authored row group remain
-//! direct children. L2 inserts those owners during lowering so synthesized op
-//! ids stay in folio page order.
+//! section gain an implicit `tr`. Citry: cells written directly in an
+//! authored row group gain one too, as the browser adds it (Citry turns this
+//! policy on for its DOM compile). L2 inserts those owners during lowering so
+//! synthesized op ids stay in folio page order.
 //!
 //! [`LowerPolicy::with_implied_table_sections`]: super::LowerPolicy::with_implied_table_sections
 
@@ -28,6 +29,11 @@ pub(crate) fn lower_element_children<'a>(
 ) -> Vec<'a, Op<'a>> {
     match tag {
         "table" if cx.implied_table_sections() => lower_table_children(cx, children, ns),
+        // Citry: the browser also adds a `tr` around a cell written directly
+        // in an authored row group, so the lowering does too.
+        "thead" | "tbody" | "tfoot" if cx.implied_table_sections() => {
+            lower_implicit_section_children(cx, children, ns)
+        }
         _ => lower_children(cx, children, ns),
     }
 }

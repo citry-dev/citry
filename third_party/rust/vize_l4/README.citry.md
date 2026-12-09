@@ -1,25 +1,39 @@
 # Citry's patched copy of `vize_l4`
 
+[vize](https://github.com/ubugeeei-prod/vize) is a Rust port of Vue's
+template compiler. `vize_l4` writes the render function (the JavaScript
+that builds a component's elements) on vize's newer code path: its DOM
+emitter takes the operations that `vize_l1_to_l2` lowers the template to
+and writes the JavaScript from them. `vize_atelier_dom`, the entry point
+Citry calls, tries the newer path first. When the emitter refuses a
+template (reports that it cannot write it), `vize_atelier_dom` compiles
+the template on the older code path, in `vize_atelier_core`, which
+reports any error in it. "Refuses" below means exactly that.
+
 This directory is a locally patched copy of the upstream `vize_l4` 0.868.0
 crate. It is not wholly Citry-authored and is not a separate hosted fork.
 The source came from the crates.io archive whose SHA-256 is
-`4d36773c05b22479042c37ef03a85d0090531dc07c5a87dd3b0c6cce8f010276`; the
-upstream repository is <https://github.com/ubugeeei-prod/vize> at commit
-`977ba67874aa9db7ad244812a3e2496da64247dc`. Citry identifies the patched
-package as `0.868.0+citry.1`. The four patched vize crates
-(`vize_atelier_core`, `vize_atelier_dom`, `vize_l1_to_l2`, and `vize_l4`)
-share one version, so it moves when any of them changes.
+`4d36773c05b22479042c37ef03a85d0090531dc07c5a87dd3b0c6cce8f010276`. The
+archive's `.cargo_vcs_info.json` names the upstream repository,
+<https://github.com/ubugeeei-prod/vize>, at commit
+`977ba67874aa9db7ad244812a3e2496da64247dc`, but records `"dirty": true`
+(the archive was packaged from a tree with uncommitted changes), so the
+archive, not the commit, is the source. Citry identifies the patched
+package as `0.868.0+citry.1`. The five patched vize crates
+(`vize_armature`, `vize_atelier_core`, `vize_atelier_dom`,
+`vize_l1_to_l2`, and `vize_l4`) share one version, so it moves when any
+of them changes.
 
 The registry archive's `Cargo.toml.orig` is preserved byte-for-byte as
 `Cargo.upstream.toml`, because Cargo reserves `Cargo.toml.orig` when building
 a source package. `LICENSE` retains the upstream MIT license text from that
 commit.
 
-This crate holds the DOM emitter that `vize_atelier_dom` uses for most
-templates: it writes the render function's JavaScript from the operations
-that `vize_l1_to_l2` lowers the template to. When the emitter refuses a
-template, `vize_atelier_dom` compiles it with `vize_atelier_core` instead,
-which reports the error. "Refuses" below means exactly that.
+HTML decodes character references by two rules, which the notes below
+call the text rule and the attribute rule. In text, every reference is
+decoded. In an attribute value, a legacy name (a named reference HTML
+also accepts without `;`, such as `&copy`) that `=` or a letter or digit
+follows stays as written.
 
 Relative to that archive, the Citry delta is:
 
@@ -27,29 +41,29 @@ Relative to that archive, the Citry delta is:
   registers the `citry_attribute_entities`,
   `citry_event_handler_statements`, `citry_event_key_modifiers`,
   `citry_runtime_directives`, and `citry_v_pre_tags` regression targets.
-  The archive has no benchmark targets, so none are dropped.
 - `src/framework/vue/dom/budget.rs` and
   `src/framework/vue/dom/budget/capture.rs`: parse with
   `html_tree_construction` on and lower with
   `LowerPolicy::with_implied_table_sections`, so the emitter builds a table
-  as the browser's HTML parser builds the same markup: a `tbody` around
-  rows written directly in a `<table>`, and a `tr` around cells written
-  directly in a row group. Citry's server writes HTML from the render
-  function, the browser parses that HTML, and Vue hydrates the result, so
-  the render must create the elements the browser creates. Vue's own
-  compiler, and upstream vize by default, build the template as written.
-  The patched `vize_atelier_dom` parser makes the same change.
+  as the browser's HTML parser builds the same markup. The table rules are
+  a `tbody` around rows written directly in a `<table>`, and a `tr` around
+  cells written directly in a `<table>` or in a row group (authored or
+  implied); the browser does the same. Citry's server writes HTML from the
+  render function, the browser parses that HTML, and Vue hydrates the
+  result, so the render must create the elements the browser creates.
+  Vue's own compiler, and upstream vize by default, build the template as
+  written. The patched `vize_atelier_dom` parser makes the same change
+  for the older code path. The `tr` around cells in an authored row group
+  comes from the patched `vize_l1_to_l2`.
 - `src/targets/dom/artifact/entity.rs`: every decoder reads each character
   reference once, so a written `&amp;#40;` in text or an attribute value
   reads as `&#40;`, as in Vue and the browser. Upstream's
   `decode_html_entities` turned `&amp;#40;` and `&amp;#41;` into `(` and
-  `)`; the patched copy decodes text by the HTML text rule alone, and
+  `)`; the patched copy decodes text by the text rule alone, and
   `decode_ssr_static_text` follows the same rule.
 - `src/targets/dom/artifact/js.rs`: adds `escape_js_attribute_string`,
-  which decodes an attribute value by the HTML attribute rule before
-  escaping it: a legacy name (a named reference HTML also accepts without
-  `;`, such as `&copy`) that `=` or a letter or digit follows stays as
-  written, so `href="?q=x&region=eu"` keeps its `&region`. It also adds
+  which decodes an attribute value by the attribute rule before escaping
+  it, so `href="?q=x&region=eu"` keeps its `&region`. It also adds
   `escape_js_name`, which escapes a name without decoding it, because HTML
   never decodes a reference in a name. Text keeps the text rule
   (`escape_js_string`), as `@vue/compiler-dom` does.
@@ -69,23 +83,28 @@ Relative to that archive, the Citry delta is:
     `directive.rs`, `model_key.rs`, `outlet_props.rs`,
     `props_static/hoist_pair.rs`, `slots/params.rs`, and
     `tpl/fragment.rs`). So `#a&copy` names the slot `a&copy`, and a kept
-    comment is written as written, as Vue does.
+    comment keeps its references as written, as Vue does.
   - One known difference from Vue remains: for a legacy name that a
     letter or digit continues, such as `a&notin`, Vue writes `a¬in`,
     while the browser and this copy keep it as written.
 - `src/targets/dom/artifact/style.rs`: decodes a static `style` before
   splitting it at `;`, as Vue does, so a `&quot;` inside a declaration
-  stays in it.
+  stays in it. It then escapes each part with `escape_js_name`, because
+  the text is already decoded.
 - `src/targets/dom/artifact/cx.rs`, `html.rs`, `props_value.rs`,
   `props_class.rs`, `style.rs`, `vif.rs`, `children.rs`, `prefix.rs`, and
   `transform_expr.rs`: read a directive value or an interpolation as it
   arrives from the lowering, without decoding it again. The lowering
   (`vize_l1_to_l2`) decodes a directive value by the attribute rule and an
   interpolation by the text rule, as Vue does, so a second decode would
-  turn a written `&amp;amp;` into `&` instead of `&amp;`. When the lowering
-  decoded a value, `prefix.rs` (`decoded_padding`) decodes the quoted
-  value from the template by the attribute rule to recover the whitespace
-  around it. `TransformContent::Decoded` now reads the same text as
+  turn a written `&amp;amp;` into `&`, where Vue reads `&amp;`. When the
+  lowering decoded a value, `prefix.rs` (`decoded_padding`) decodes the
+  quoted value from the template by the attribute rule to recover the
+  whitespace around it. It recovers no whitespace, and the emitter uses
+  the text without its padding, when the span covers only part of a value
+  (such as a `v-for` alias), when the value ends in a line comment, or
+  when a reference decodes to whitespace at either end.
+  `TransformContent::Decoded` reads the same text as
   `TransformContent::Padded`.
 - `src/targets/dom/artifact/prefix.rs`, `prefix/rewrite.rs`,
   `prefix/rewrite/reparse.rs`, `prefix/handler.rs`, and `on/wrapped.rs`:
@@ -102,7 +121,11 @@ Relative to that archive, the Citry delta is:
   write trailing line comments in an event handler as block comments, so
   a `// note` cannot hide the closing `}` or the `,` before the next prop.
   `prefix/shorthand_scope.rs` updates its tests for the new
-  `rewrite_expression` argument.
+  `rewrite_expression` argument. One difference from Vue remains: for
+  `@click="() => run(); log()"`, Vue checks only the first statement,
+  takes the text for a function, and writes it unwrapped, which does not
+  parse; this copy writes the block form
+  `$event => {() => _ctx.run(); _ctx.log()}`.
 - `src/targets/dom/artifact/on.rs`, `on/tests.rs`, and `props_object.rs`:
   apply the same key-modifier rule as the patched `vize_atelier_core`: a
   key modifier stays only on a keyboard event (Vue's test on the handler
@@ -113,7 +136,8 @@ Relative to that archive, the Citry delta is:
   is passed down because it decides the handler key that the keyboard
   check reads.
 - `src/targets/dom/artifact/tpl.rs`: a single element, component, or slot
-  outlet with its own `key` stays inside the branch Fragment of a
+  outlet with its own `key` stays inside the branch Fragment (Vue's
+  wrapper that holds nodes without an element of its own) of a
   `<template v-if>`, and a single element with its own `key` keeps the
   row Fragment of a `<template v-for>`, so Vue sees both the branch or
   loop key and the child's own key.
@@ -121,8 +145,8 @@ Relative to that archive, the Citry delta is:
   modifier key quoted and escaped (`{ "debounce": true }`), so a modifier
   name can never end the string or the object early. Vue writes an
   identifier modifier bare (`{ debounce: true }`); the two mean the same.
-  The patched `vize_atelier_core` uses the same rule, which makes its
-  upstream `empty_directive_values` test fail on purpose.
+  The patched `vize_atelier_core` uses the same rule; its README names the
+  upstream test that this makes fail on purpose.
 - `src/targets/dom/artifact/create_slots/entry.rs`, `slots.rs`, and
   `slots/params.rs`: refuse a dynamic slot name that is not JavaScript,
   such as `#[x&amp;y]`, in the linked and the plain writer alike, so
@@ -158,6 +182,7 @@ Relative to that archive, the Citry delta is:
 The archive's own unit tests and the `native_dom_file` and
 `native_dom_props` targets do not build from this copy, before or after the
 delta, because they read fixtures and a `davinci_test_support` crate that
-the archive does not ship.
+the archive does not ship. Run Citry's regression targets by name (with
+`--test`).
 
 All other source and test files are the upstream crate as archived above.

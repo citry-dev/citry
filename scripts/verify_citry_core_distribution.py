@@ -42,6 +42,7 @@ SMOKE_SCRIPT: Final = REPO_ROOT / "scripts" / "smoke_citry_core.py"
 # The patched third-party crates under third_party/rust, with the version
 # each copy declares. An sdist must carry every file of each one.
 PATCHED_CRATES: Final = {
+    "vize_armature": "0.868.0+citry.1",
     "vize_atelier_core": "0.868.0+citry.1",
     "vize_atelier_dom": "0.868.0+citry.1",
     "vize_l1_to_l2": "0.868.0+citry.1",

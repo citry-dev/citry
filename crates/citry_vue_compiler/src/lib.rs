@@ -319,7 +319,8 @@ fn parse_generated_template<'a>(
         ParserOptions {
             is_native_tag: Some(is_element_tag),
             // Build the tree the browser builds from the same markup (implied
-            // `tbody` and `tr`, foster parenting), as the patched compile
+            // `tbody` and `tr`, and elements the browser moves out of a
+            // table), as the patched compile
             // does, so the element walk and the hydration plan match the
             // render and the page.
             html_tree_construction: true,
@@ -628,7 +629,7 @@ fn compile_on_stack(request: CompileRequest) -> CompileArtifact {
             .map(|item| item.alias.clone().into())
             .collect(),
     );
-    // The L2 probe below needs the same custom elements as the compile.
+    // The `v-pre` probe below needs the same custom elements as the compile.
     let probe_matcher = CustomElementMatcher::from_patterns(
         request
             .dynamic_elements
@@ -652,7 +653,9 @@ fn compile_on_stack(request: CompileRequest) -> CompileArtifact {
         );
     // A template the fallback already reports errors for fails with those;
     // only a template the fallback compiles without errors is checked here.
-    if compile_errors.is_empty() && !s2_lane_compiles_v_pre(&transformed_template, &probe_matcher) {
+    if compile_errors.is_empty()
+        && !newer_code_path_compiles_v_pre(&transformed_template, &probe_matcher)
+    {
         diagnostics.push(diag(
             "compile",
             "V_PRE_NEEDS_S2_LANE",
@@ -791,17 +794,18 @@ fn compile_on_stack(request: CompileRequest) -> CompileArtifact {
     }
 }
 
-/// Whether the L2 emitter, the vize lane that follows Vue's `v-pre` rules,
-/// compiles a template that uses `v-pre`.
+/// Whether vize's newer code path (the `vize_l1_to_l2` lowering and the
+/// `vize_l4` emitter), which follows Vue's `v-pre` rules, compiles a
+/// template that uses `v-pre`.
 ///
-/// Vize compiles on the L2 lane when it can and falls back to its older
-/// code generator when L2 declines. That fallback types the tags inside
+/// Vize compiles on the newer code path when it can and falls back to its
+/// older code generator, `vize_atelier_core`, when the emitter refuses. That fallback types the tags inside
 /// `v-pre` as live Vue (`<slot>` as an outlet, `<component>` as dynamic),
 /// unlike Vue 3.5, so a `v-pre` template it would compile is refused here
 /// instead. The probe uses the options and custom elements Citry compiles
 /// with; a template whose text does not contain `v-pre` skips the probe,
 /// so the common case costs nothing.
-fn s2_lane_compiles_v_pre(source: &str, custom_elements: &CustomElementMatcher) -> bool {
+fn newer_code_path_compiles_v_pre(source: &str, custom_elements: &CustomElementMatcher) -> bool {
     if !source.contains("v-pre") {
         return true;
     }
@@ -3497,17 +3501,20 @@ mod tests {
     }
 
     #[test]
-    fn a_v_pre_template_the_s2_lane_declines_is_refused() {
-        // The L2 lane follows Vue's v-pre rules; a v-pre template only the
-        // fallback lane could compile would read <slot> as a live outlet.
+    fn a_v_pre_template_the_newer_code_path_refuses_is_refused() {
+        // The newer code path follows Vue's v-pre rules; a v-pre template only the
+        // fallback code path could compile would read <slot> as a live outlet.
         let none = CustomElementMatcher::from_patterns(vec![]);
-        assert!(s2_lane_compiles_v_pre(
+        assert!(newer_code_path_compiles_v_pre(
             r#"<div v-pre><slot name="a">x</slot></div>"#,
             &none
         ));
         // Without the directive no probe runs, whatever the template holds.
-        assert!(s2_lane_compiles_v_pre(r#"<p :x="a +">x</p>"#, &none));
-        assert!(!s2_lane_compiles_v_pre(
+        assert!(newer_code_path_compiles_v_pre(
+            r#"<p :x="a +">x</p>"#,
+            &none
+        ));
+        assert!(!newer_code_path_compiles_v_pre(
             r#"<div v-pre></div><p :x="a +">x</p>"#,
             &none
         ));
@@ -3522,7 +3529,7 @@ mod tests {
             "{:?}",
             artifact.diagnostics
         );
-        // A duplicate `:class` makes the L2 lane decline while the fallback
+        // A duplicate `:class` makes the newer code path refuse while the fallback
         // compiles it without an error, so the v-pre content is refused.
         let refused =
             compile_plain(r#"<div><span v-pre>x</span><p :class="a" :class="b">a</p></div>"#);

@@ -58,7 +58,8 @@ _TREE_CODES = frozenset({"ExtendPoint", "InvalidEndTag", "MissingEndTag"})
 # `v-for`, which only `<c-for>` can repeat.
 _COMPONENT_IN_V_FOR = "CITRY_COMPONENT_IN_V_FOR"
 # The compiler's code for an orphan `v-else`. It reports the whole directive
-# attribute as the position; an older compiler reported none.
+# attribute as the position. A report with no position, or at a position where
+# no `v-else` starts, goes to the search in `_orphan_else_errors`.
 _ORPHAN_ELSE = "VElseNoAdjacentIf"
 # Same-length replacements that take a `v-else` or `v-else-if` out of its
 # chain without moving any other byte of the template. `v-else-if` becomes a
@@ -217,8 +218,8 @@ def _compile_errors(written: StaticVueTemplate) -> list[_CompilerError]:
         code = str(item.get("code"))
         if code == _ORPHAN_ELSE:
             # The compiler's span covers the whole attribute and its message
-            # does not say which directive it means, so report the directive
-            # name with the plain message.
+            # does not say which directive it means, so report the position
+            # of the directive name, with a message that names it.
             orphan_count += 1
             start = item.get("start")
             directive = next(
@@ -247,8 +248,8 @@ def _compile_errors(written: StaticVueTemplate) -> list[_CompilerError]:
         if key not in seen:
             seen.add(key)
             errors.append(error)
-    # A report without a position, or at one no `v-else` starts at, sends
-    # every orphan through the search, which counts all of them.
+    # When one report has no position, or a position where no `v-else`
+    # starts, the search handles every orphan, because it counts them all.
     if unplaced:
         errors.extend(_orphan_else_errors(written, orphan_count))
     else:
@@ -260,14 +261,14 @@ def _orphan_else_errors(written: StaticVueTemplate, orphan_count: int) -> list[_
     """
     Find which `v-else` or `v-else-if` the compiler rejected.
 
-    Used when the compiler reports an orphan without a position that names
-    a `v-else`. Taking a group of them out of their chains (see
+    Used when a report has no position, or a position where no `v-else`
+    starts. Taking a group of them out of their chains (see
     `_ELSE_STAND_INS`) and compiling again shows whether the group held an
-    orphan, because taking one out
-    never makes another an orphan. A group that held none is dropped, and one
-    that did is split in half, so a long template needs a few compiles per
-    orphan rather than one per `v-else`. Each orphan is reported, including a
-    `v-else` that follows an orphan `v-else-if`.
+    orphan, because taking one out never makes another an orphan. A group
+    that held none is dropped, and one that did is split in half, so a long
+    template needs a few compiles per orphan rather than one per `v-else`.
+    Each orphan is reported, including a `v-else` that follows an orphan
+    `v-else-if`.
     """
     template = written.compile_input.template.encode()
     candidates = [

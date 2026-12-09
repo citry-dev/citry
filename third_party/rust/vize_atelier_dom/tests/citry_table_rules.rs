@@ -51,6 +51,27 @@ fn a_cell_written_in_a_table_renders_inside_an_implied_tbody_and_tr() {
 }
 
 #[test]
+fn a_cell_written_in_an_authored_row_group_renders_inside_an_implied_tr() {
+    for (source, section) in [
+        ("<table><thead><th>h</th></thead></table>", "\"thead\""),
+        ("<table><tbody><td>a</td></tbody></table>", "\"tbody\""),
+        ("<table><tfoot><td>f</td></tfoot></table>", "\"tfoot\""),
+    ] {
+        let code = render_code(source);
+        let section_at = code
+            .find(section)
+            .unwrap_or_else(|| panic!("no {section} in\n{code}"));
+        let tr = code
+            .find("\"tr\"")
+            .unwrap_or_else(|| panic!("no implied tr in\n{code}"));
+        assert!(
+            section_at < tr,
+            "{source}: the row is not inside the section in\n{code}"
+        );
+    }
+}
+
+#[test]
 fn an_element_the_browser_moves_out_of_a_table_is_reported() {
     let allocator = Allocator::new();
     let (_, errors, _) = compile_template_with_options(
@@ -58,5 +79,8 @@ fn an_element_the_browser_moves_out_of_a_table_is_reported() {
         "<table><tbody><div>row</div></tbody></table>",
         DomCompilerOptions::default(),
     );
-    assert!(!errors.is_empty(), "a foster-parented <div> was not reported");
+    assert!(
+        !errors.is_empty(),
+        "a foster-parented <div> was not reported"
+    );
 }

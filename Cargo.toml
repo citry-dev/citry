@@ -171,6 +171,7 @@ bstr = { version = "1.9.1" }
 datatest-stable = { version = "0.3.3" }
 insta = { version = "1.35.1" }
 serde_json = { version = "1.0.113" }
+vize_armature = { path = "third_party/rust/vize_armature", version = "=0.868.0" }
 vize_atelier_core = { path = "third_party/rust/vize_atelier_core", version = "=0.868.0" }
 vize_atelier_dom = { path = "third_party/rust/vize_atelier_dom", version = "=0.868.0" }
 vize_l1 = "=0.868.0"
@@ -214,6 +215,7 @@ unexpected_cfgs = { level = "warn", check-cfg = [
 ] }
 
 [patch.crates-io]
+vize_armature = { path = "third_party/rust/vize_armature" }
 vize_atelier_core = { path = "third_party/rust/vize_atelier_core" }
 vize_atelier_dom = { path = "third_party/rust/vize_atelier_dom" }
 vize_l1_to_l2 = { path = "third_party/rust/vize_l1_to_l2" }

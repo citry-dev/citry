@@ -72,21 +72,23 @@ Line numbers are on `main` at `c6bf31ead`.
 
 ### Vue rendering condenses
 
-Citry compiles Vue templates with vize, a Rust port of Vue's compiler. Two
+Citry compiles Vue templates with vize, a Rust port of Vue's compiler. Five
 of its crates are patched copies in `third_party/rust/`; the rest come
-from crates.io (`Cargo.toml:174-177`).
+from crates.io (`Cargo.toml:174-179` lists them with `vize_l1`).
 
-- vize condenses by default, and Citry never asks it not to
-  (`crates/citry_vue_compiler/src/lib.rs:634-647`).
+- vize condenses by default, and Citry never asks it not to (the
+  `DomCompilerOptions` that `compile_on_stack` passes in
+  `crates/citry_vue_compiler/src/lib.rs`).
 - vize has two implementations of the rule. Its parser (`vize_armature`)
-  has a `WhitespaceStrategy` option whose `Preserve` value skips
-  condensing entirely, at the template root and element edges included
-  (`vize_armature-0.420.0/src/parser.rs:176-181`). The code that usually
-  emits the render function runs a second copy in `vize_l1_to_l2`
-  (`third_party/rust/vize_l1_to_l2/src/lower/text/condense.rs`), which has
-  no option; it only stops inside `<pre>`. `vize_atelier_dom`
-  fills the parser options with defaults
-  (`vize_atelier_dom-0.420.0/src/compile/stage_options.rs:23-35`).
+  has a `WhitespaceStrategy` option whose `Preserve` value calls
+  `preserve_whitespace` instead of `condense_whitespace`
+  (`third_party/rust/vize_armature/src/parser.rs:268-276`). The newer code
+  path runs a second copy in `vize_l1_to_l2`
+  (`third_party/rust/vize_l1_to_l2/src/lower/text/condense.rs`, from
+  `plan_whitespace`), which has no option; it only stops inside `<pre>`.
+  `parser_options` in `vize_atelier_dom` fills the parser options with
+  defaults apart from the HTML table rules
+  (`third_party/rust/vize_atelier_dom/src/compile/stage_options.rs`).
 - The rules, matching upstream Vue's `condenseWhitespace` in
   `compiler-core/src/parser.ts`:
   1. Whitespace-only text that is the first or last child of an element
@@ -331,25 +333,26 @@ The maintainer chose **Option 3**, with these parts:
    - the condense pass in `vize_l1_to_l2`, and the call in
      `vize_atelier_dom` that runs the newer code path;
    - Citry's own calls in `crates/citry_vue_compiler/src/lib.rs`:
-     `parse_generated_template` (`:309-325`, used by the element walk and
+     `parse_generated_template` (used by the element walk and
      the hydration plan, which today skip text and so may line up by
-     accident), the `v-pre` check `s2_lane_compiles_v_pre` (`:799-823`)
+     accident), the `v-pre` check `newer_code_path_compiles_v_pre`
      and the direct `vize_l1_to_l2::lower` call behind the authored text
-     plan (`:829-830`; `lower` takes no options today, so it needs the
+     plan (`lower` takes no options today, so it needs the
      same patch as the condense pass).
 
-   **The patched copy of `vize_atelier_dom`.** The copy already exists:
-   Citry patches it so the compile builds tables as the browser does. This
-   change adds the whitespace option to it, following the repository's
-   convention for patched crates (see `third_party/README.md` and
-   "Patched Vize compiler crates" there):
+   **The patched copy of `vize_atelier_dom`.** Citry already keeps a
+   patched copy of `vize_atelier_dom` that builds tables as the browser
+   does. The whitespace option goes into that copy, following the
+   repository's convention for patched crates (see
+   `third_party/README.md` and "Patched Vize compiler crates" there):
    - Its `README.citry.md` gains a bullet for the option, with the reason.
-   - The four patched crates share one version suffix (`+citry.1` today),
+   - The five patched crates share one version suffix (`+citry.1` today),
      and it moves when any of them changes, so the release that builds
-     this raises the suffix on all four. The places that carry it are
+     this raises the suffix on all five. The places that carry it are
      `crates/citry_vue_compiler/src/lib.rs` (`CompilerIdentity`),
      `packages/py/citry/citry/_vue/compiler.py`
-     (`_NATIVE_COMPILER_IDENTITY`), `packages/py/citry/tests/test_vue_prepared.py`,
+     (`_NATIVE_COMPILER_IDENTITY`),
+     `packages/py/citry/tests/test_vue_prepared.py`,
      `scripts/verify_citry_core_distribution.py` (`PATCHED_CRATES`),
      `Cargo.lock`, and the `Cargo.toml` and `README.citry.md` of each
      patched crate.
