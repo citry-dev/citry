@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}Log in · Task tracker{% endblock %}
+{% block content %}
+  <section class="card narrow">
+    <h1>Log in</h1>
+    {% if form.non_field_errors %}
+      <p class="form-error" role="alert" data-testid="login-error">
+        Your username and password did not match. Please try again.
+      </p>
+    {% endif %}
+    <form method="post" action="{% url 'login' %}">
+      {% csrf_token %}
+      <input type="hidden" name="next" value="{{ next }}">
+      <label class="field">
+        <span class="field-label">Username</span>
+        <input type="text"
+               name="username"
+               value="{{ form.username.value|default_if_none:'' }}"
+               autocomplete="username"
+               autofocus
+               required
+               data-testid="login-username">
+      </label>
+      <label class="field">
+        <span class="field-label">Password</span>
+        <input type="password"
+               name="password"
+               autocomplete="current-password"
+               required
+               data-testid="login-password">
+      </label>
+      <button type="submit"
+              class="button button-primary"
+              data-testid="login-submit">Log in</button>
+    </form>
+  </section>
+{% endblock content %}
