@@ -2713,8 +2713,9 @@ class AliasState(pydantic.BaseModel):
 
 
 def test_a_state_with_a_forbidding_model_and_an_alias_is_checked_as_json() -> None:
-    # Reading by field name, JSON mode drops an alias key that Python mode
-    # refuses as extra, so such a State is read only as JSON.
+    # Read by field name, pydantic before 2.14.2 silently drops an alias key
+    # in JSON mode that Python mode refuses as extra data, so such a State
+    # is read only as JSON.
     assert bounded.state_write_mode(AliasState) == "json"
 
 
@@ -2722,10 +2723,19 @@ def test_a_state_write_with_an_alias_key_under_a_forbidding_model_takes_the_json
     state = AliasState()
     write = {"inner": {"f": 5}}
 
-    with bounded.request_work():
-        apply_state_updates(state, write, model_fields=("inner",))
-
-    assert state.inner == AliasState.model_validate_json(json.dumps(write), by_alias=False, by_name=True).inner
+    # Which branch runs depends on the installed pydantic version.
+    try:
+        expected = AliasState.model_validate_json(json.dumps(write), by_alias=False, by_name=True).inner
+    except pydantic.ValidationError:
+        # pydantic 2.14.2 and later refuse the alias key as extra data.
+        with bounded.request_work(), pytest.raises(StateUpdateError) as caught:
+            apply_state_updates(state, write, model_fields=("inner",))
+        assert caught.value.fields == {"inner.f": "Extra inputs are not permitted"}
+    else:
+        # Earlier pydantic silently drops the key.
+        with bounded.request_work():
+            apply_state_updates(state, write, model_fields=("inner",))
+        assert state.inner == expected
 
 
 # --- valid data with errors thrown away -------------------------------------------------------------

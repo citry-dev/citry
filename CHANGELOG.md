@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Changed
+
+- Upgrade pydantic to 2.14.2 or later if an Events handler argument is,
+  or contains, a `TypedDict` or dataclass that allows extra keys and
+  has a field with an alias. In older pydantic, a request that sends
+  both the alias and the field name makes your handler receive the
+  unchecked value, which can have the wrong type. A `BaseModel` on its
+  own is not affected. Citry does not install pydantic, so upgrade it
+  in your own project. Details:
+  [GHSA-3r8g-cqwr-jr29](https://github.com/pydantic/pydantic/security/advisories/GHSA-3r8g-cqwr-jr29).
+
 ### Fixes
 
 - Passing the CSRF token or `request.user` to a component no longer

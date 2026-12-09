@@ -2088,7 +2088,11 @@ class _Schema:
         a tuple, a model), no strict model setting or ``val_json_bytes``
         setting, no schema with separate JSON
         and Python parts that is not Pydantic's own, and no model that forbids
-        extra keys and has a field with an alias.
+        extra keys and has a field with an alias. When such a model is read
+        by field name, pydantic before 2.14.2 silently drops an alias-only
+        key in JSON mode, while Python mode refuses it as extra data. From
+        2.14.2, JSON mode refuses it too. Citry does not check the pydantic
+        version and reads such a State as JSON, which is right on both.
         """
         for node in self.nodes(self.root, follow_refs=False):
             kind = _kind(node)
@@ -2103,8 +2107,10 @@ class _Schema:
             if kind == "json-or-python" and not _is_pydantic_own(node):
                 return "a custom type that checks JSON input differently from Python input"
             if kind == "model" and _forbids_with_alias(node):
-                # Reading by field name, JSON mode drops such an alias key
-                # while Python mode refuses it as an extra key.
+                # Read by field name, pydantic before 2.14.2 silently drops
+                # such an alias key in JSON mode, while Python mode refuses it
+                # as extra data. From 2.14.2 JSON mode refuses it too, so
+                # reading these States as JSON is right on both.
                 return "a model that forbids extra keys and has a field with an alias"
         return None
 
