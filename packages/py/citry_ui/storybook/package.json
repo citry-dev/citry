@@ -21,6 +21,6 @@
     "@storybook/server-webpack5": "11.0.1",
     "httpxy": "0.5.6",
     "storybook": "11.0.1",
-    "vite": "8.4.1"
+    "vite": "8.4.2"
   }
 }
