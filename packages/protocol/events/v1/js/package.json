@@ -14,8 +14,8 @@
 		"check": "pnpm run typecheck && pnpm run lint && pnpm run test"
 	},
 	"devDependencies": {
-		"@biomejs/biome": "2.6.9",
+		"@biomejs/biome": "2.6.12",
 		"esbuild": "0.28.2",
-		"typescript": "7.0.2"
+		"typescript": "7.1.2"
 	}
 }
