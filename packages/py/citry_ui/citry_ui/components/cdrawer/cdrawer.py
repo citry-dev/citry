@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping  # noqa: TC003
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 from citry import LibraryComponent, SlotInput
 from citry_ui.components._attrs import (
@@ -14,6 +14,7 @@ from citry_ui.components._attrs import (
     merge_root_attrs,
     reject_vue_directive_attrs,
 )
+from citry_ui.components._dialog_controller import DIALOG_CONTROLLER_RUNTIME_DEPENDENCY
 from citry_ui.components._i18n import uses_catalog_default
 from citry_ui.components._validation import (
     reject_owned_attrs,
@@ -288,6 +289,13 @@ class CDrawer(LibraryComponent):
           if (!(drawer instanceof HTMLDialogElement) || !surface || !title || !closeButton) {
             console.error("[citry-ui] CDrawer could not resolve its owned anatomy.", host);
             return;
+          }
+          // The dialog controller runtime holds the one enclosingDialogWait
+          // copy shared with CDialog and CCommandPalette, so a fix to its cap
+          // reaches this drawer too.
+          const controllerRuntime = globalThis[Symbol.for("citry-ui:dialog-controller-runtime")];
+          if (controllerRuntime?.generation !== 1) {
+            throw new Error("[citry-ui] CDrawer controller runtime dependency did not load.");
           }
 
           const allowed = {
@@ -595,25 +603,6 @@ class CDrawer(LibraryComponent):
             if (immediate) restore();
             else queueMicrotask(restore);
           };
-          // How many tasks this drawer should still wait before it opens, or 0.
-          // It waits while the nearest enclosing <dialog> shows only because the
-          // server rendered its `open` attribute, and that dialog's own run has
-          // not made it modal yet. Each enclosing level opens at most one task
-          // after the level around it, so the wait is capped at the number of
-          // enclosing dialogs; an enclosing dialog an author left open without
-          // making it modal never changes, and the drawer opens once the cap is hit.
-          const enclosingDialogWait = (attempts) => {
-            let pending = null;
-            let depth = 0;
-            for (let node = composedParent(host); node; node = composedParent(node)) {
-              if (!(node instanceof HTMLDialogElement)) continue;
-              depth += 1;
-              if (pending === null) {
-                try { pending = node.open && !node.matches(":modal"); } catch { pending = false; }
-              }
-            }
-            return pending ? Math.max(0, depth - attempts) : 0;
-          };
           // Counts open requests, so a deferred open (see applyOpen) runs only
           // when no later request came after it, even one that changed nothing.
           let openRequest = 0;
@@ -627,9 +616,10 @@ class CDrawer(LibraryComponent):
               // callback after this one, and its `mayOpen` check refuses while a
               // modal it does not contain is open. Wait a task, after every
               // callback of the render has run, and try again (see
-              // enclosingDialogWait). A later `applyOpen` changes `openRequest`,
-              // and the cleanup sets `disposed`, so either cancels the retry.
-              if (enclosingDialogWait(attempts) > 0) {
+              // controllerRuntime.enclosingDialogWait). A later `applyOpen`
+              // changes `openRequest`, and the cleanup sets `disposed`, so
+              // either cancels the retry.
+              if (controllerRuntime.enclosingDialogWait(drawer, attempts) > 0) {
                 setTimeout(() => {
                   if (!disposed && request === openRequest) {
                     applyOpen(true, source, returnValue, attempts + 1);
@@ -960,6 +950,13 @@ class CDrawer(LibraryComponent):
     messages = """
       citry-ui-drawer-close = Close
     """
+
+
+class _CDrawerDependencies:
+    js: ClassVar = [DIALOG_CONTROLLER_RUNTIME_DEPENDENCY]
+
+
+CDrawer.Dependencies = _CDrawerDependencies
 
 
 __all__ = [
