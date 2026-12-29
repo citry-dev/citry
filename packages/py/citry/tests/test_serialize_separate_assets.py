@@ -353,6 +353,26 @@ def test_a_wrapper_comment_in_trusted_html_stays_in_the_html() -> None:
     assert result.runtime_assets == SerializedAssets()
 
 
+def test_a_render_without_assets_builds_no_wrapper_pattern(monkeypatch: pytest.MonkeyPatch) -> None:
+    engine = _engine()
+
+    class Plain(Component):
+        citry = engine
+        template = """
+<span>plain</span>
+"""
+
+    def fail(token: str) -> None:
+        raise AssertionError("nothing was wrapped, so there is nothing to cut")
+
+    monkeypatch.setattr("citry.serialize.separate_asset_pattern", fail)
+    result = Plain().render().serialize_result(deps_position="separate")
+
+    assert "plain</span>" in result.html
+    for group in _GROUPS:
+        assert getattr(result, group) == SerializedAssets()
+
+
 def test_a_hook_that_edits_a_returned_tag_is_refused() -> None:
     class Rewrite(Extension):
         name = "rewrite"

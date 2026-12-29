@@ -1201,7 +1201,10 @@ def _cut_separate_assets(html: str, notes: SeparateAssets) -> tuple[str, dict[st
         )
         return ""
 
-    html = separate_asset_pattern(token).sub(take, html)
+    # The pattern holds this call's token, so Python compiles it anew every
+    # time. Skip that cost when no tag was wrapped.
+    if notes.owners:
+        html = separate_asset_pattern(token).sub(take, html)
     # A wrapper left behind means an extension hook moved, split or edited
     # a tag, so the groups would not match what the checks approved.
     if token in html:
