@@ -9,6 +9,7 @@ import pytest
 
 import citry_ui
 from citry import Citry
+from citry_ui.components._dialog_controller import DIALOG_CONTROLLER_RUNTIME_JS
 
 
 def _app() -> Citry:
@@ -150,6 +151,20 @@ def test_drawer_merges_class_style_and_unrelated_attrs() -> None:
     assert attrs["class"] == "cui-drawer field-drawer is-current"
     assert "--cui-drawer-extent: 31rem" in attrs["style"]
     assert attrs["data-workflow"] == "field-note"
+
+
+def test_drawer_uses_the_shared_dialog_controller_enclosing_wait() -> None:
+    app = _app()
+    drawer = citry_ui.CDrawer(slots={"title": "Notes", "default": "Body"})
+    html = drawer.render(citry=app).serialize(deps_strategy="simple")
+
+    # The one enclosingDialogWait copy lives in the shared dialog controller
+    # runtime, which this drawer now depends on; CDrawer carries no own copy.
+    drawer_js = citry_ui.CDrawer.js
+    assert (DIALOG_CONTROLLER_RUNTIME_JS + drawer_js).count("const enclosingDialogWait") == 1
+    assert "controllerRuntime.enclosingDialogWait(drawer, attempts)" in drawer_js
+    assert html.count("citry-ui:dialog-controller-runtime") >= 1
+    assert html.count("CDrawer controller runtime dependency did not load") == 1
 
 
 def test_drawer_public_types_are_runtime_introspectable() -> None:
