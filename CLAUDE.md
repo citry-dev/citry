@@ -1043,6 +1043,21 @@ once passed locally:
   fact, not with a sentence such as "This section describes how the
   cache works" or "Below is a summary of the changes"; the heading and
   the text that follows already tell the reader what they are reading.
+- **Put the main clause first.** Say what happens, then why or when:
+  "The site crashed: the server overloaded, and the backup failed to
+  start", not "Because the server overloaded and the backup failed to
+  start, the site crashed." With more than two conditions, list them
+  as bullets under the main clause.
+- **Keep bullets short.** A bullet over about 55 words (three lines on
+  a wide screen) is hard to scan, above all one that opens with a bold
+  title. Turn it into a subheading with paragraphs, or split it into
+  shorter paragraphs or a nested list, so the layout separates the
+  ideas.
+- **Number the headings.** Number a doc's sections and subsections
+  ("3. Data flow", "3.1 Withheld by identity") so readers can find and
+  cite them. The public docs pages under
+  [`docs_site/content/`](docs_site/content/) (the citry.dev site) may
+  skip the numbers.
 - **No em dashes** (the U+2014 character) in agent docs, code comments, or
   docstrings. Use a hyphen, a comma, parentheses, or two sentences. A
   PostToolUse hook ([`.claude/hooks/check-em-dashes.py`](.claude/hooks/check-em-dashes.py))
