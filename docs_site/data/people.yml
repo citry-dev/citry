@@ -40,7 +40,7 @@ contributors:
   url: https://github.com/hanifbirgani
   count: 6
 - login: oliverhaas
-  avatarUrl: https://avatars.githubusercontent.com/u/4050664?u=5516136eb659cc674837d6806cdd6b7f21ac4b17&v=4
+  avatarUrl: https://avatars.githubusercontent.com/u/4050664?u=36da5dea4da5654323ccdec8566ac8792984a7d0&v=4
   url: https://github.com/oliverhaas
   count: 6
 - login: GabDug
@@ -55,6 +55,10 @@ contributors:
   avatarUrl: https://avatars.githubusercontent.com/u/54205005?u=a9959d892ab525d6a74eb8a3a3010c17ffb550e9&v=4
   url: https://github.com/VojtechPetru
   count: 3
+- login: joeyjurjens
+  avatarUrl: https://avatars.githubusercontent.com/u/7702200?u=e5ec66f9af7a05623a8438f486e423519f911944&v=4
+  url: https://github.com/joeyjurjens
+  count: 2
 - login: BradleyKirton
   avatarUrl: https://avatars.githubusercontent.com/u/6583221?u=a4b821a792069d41ded4d5201af76e689792cc55&v=4
   url: https://github.com/BradleyKirton
@@ -88,7 +92,7 @@ contributors:
   url: https://github.com/ldurey
   count: 2
 - login: marcfargas
-  avatarUrl: https://avatars.githubusercontent.com/u/10505?u=d4e4574c736ba4de30962798dcbb05ab2949324f&v=4
+  avatarUrl: https://avatars.githubusercontent.com/u/10505?u=389e93158b737ca30dadba9e5ecaf04ff1c0494e&v=4
   url: https://github.com/marcfargas
   count: 1
 - login: spollard
@@ -108,7 +112,7 @@ contributors:
   url: https://github.com/rafae56038
   count: 1
 - login: mands
-  avatarUrl: https://avatars.githubusercontent.com/u/1010043?u=bb00beecdf6a7c9cf2ce733de3f0405608777d18&v=4
+  avatarUrl: https://avatars.githubusercontent.com/u/1010043?u=5207e9c1dcaba4b438a9c2e84c4633d8ca1bce83&v=4
   url: https://github.com/mands
   count: 1
 - login: hjalves
@@ -198,10 +202,6 @@ contributors:
 - login: KyeRussell
   avatarUrl: https://avatars.githubusercontent.com/u/488182?u=0cda620fabe211c474acd8ab01147d23e9186be7&v=4
   url: https://github.com/KyeRussell
-  count: 1
-- login: joeyjurjens
-  avatarUrl: https://avatars.githubusercontent.com/u/7702200?u=24be56f38126585e1dd5dfb4d49364e519bcd231&v=4
-  url: https://github.com/joeyjurjens
   count: 1
 - login: barakharyati
   avatarUrl: https://avatars.githubusercontent.com/u/41957095?u=e7552569ce94efff6997805e319eff49a3f32731&v=4
