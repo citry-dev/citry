@@ -122,7 +122,7 @@ jobs:
           maturin-version: ${{ env.MATURIN_VERSION }}
           manylinux: auto
           working-directory: ${{ env.PROJECT_DIR }}
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         if: ${{ matrix.target == 'x86_64' }}
         with:
           prune-cache: true
@@ -266,7 +266,7 @@ jobs:
           # equal github.sha, so checking out github.sha gives the same commit.
           ref: ${{ github.sha }}
           submodules: recursive
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           prune-cache: true
           enable-cache: false
@@ -355,7 +355,7 @@ jobs:
           # equal github.sha, so checking out github.sha gives the same commit.
           ref: ${{ github.sha }}
           submodules: recursive
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           prune-cache: true
           enable-cache: false
@@ -422,12 +422,12 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.14"
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           prune-cache: true
           version: "0.13.5"
           enable-cache: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # pinned 2026-08-18
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # pinned 2026-08-18
         with:
           toolchain: ${{ env.CITRY_CORE_RUST_TOOLCHAIN }}
       # The registry keeps this package's README, changelog, and project URLs
@@ -481,17 +481,17 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.14.2"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         if: ${{ matrix.copy == 'a' }}
         with:
           node-version: "24"
           package-manager-cache: false
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           prune-cache: true
           version: "0.13.5"
           enable-cache: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # pinned 2026-08-18
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # pinned 2026-08-18
         with:
           toolchain: ${{ env.CITRY_CORE_RUST_TOOLCHAIN }}
           targets: wasm32-unknown-emscripten
@@ -795,7 +795,7 @@ jobs:
           --release-tag "$RELEASE_TAG"
       - name: Mint the dedicated release App token
         id: app
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ vars.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
