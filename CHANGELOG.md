@@ -4,6 +4,9 @@
 
 ### Fixes
 
+- `serialize_result(deps_position="separate")` is faster for a render
+  with no CSS or JavaScript tags to return, which adds up when you
+  serialize many such renders.
 - Passing the CSRF token or `request.user` to a component no longer
   makes Django set the CSRF cookie or add `Vary: Cookie` to the page,
   which stopped a cache from serving one copy to every visitor. This
